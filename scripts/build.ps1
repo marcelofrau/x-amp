@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+& (Join-Path $PSScriptRoot 'fetch-ffmpeg.ps1')
 . (Join-Path $PSScriptRoot 'common.ps1')
 Initialize-XAmpToolchain
 

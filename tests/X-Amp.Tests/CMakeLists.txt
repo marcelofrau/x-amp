@@ -1,8 +1,22 @@
 add_executable(X-Amp.Tests
     Tests.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/BrowserModel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/BrowserModel.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Config.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Config.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Dsp/Analyzer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Dsp/Analyzer.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Dsp/Equalizer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Dsp/Equalizer.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Formats.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Formats.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/GamepadLogic.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/GamepadLogic.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/LogRotation.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Playlist.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Playlist.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Synth/DemoSynth.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Synth/DemoSynth.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Version.h"
 )
 target_include_directories(X-Amp.Tests PRIVATE

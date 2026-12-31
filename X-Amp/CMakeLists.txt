@@ -1,4 +1,11 @@
 set(XAMP_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
+set(XAMP_FFMPEG_DIR "${CMAKE_SOURCE_DIR}/packages/FFmpegInteropX.UWP.FFmpeg.8.1.2")
+set(XAMP_FFMPEG_INC "${XAMP_FFMPEG_DIR}/include")
+set(XAMP_FFMPEG_X64 "${XAMP_FFMPEG_DIR}/runtimes/win-x64/native")
+
+if(NOT EXISTS "${XAMP_FFMPEG_INC}/libavformat/avformat.h")
+    message(FATAL_ERROR "FFmpeg UWP 8.1.2 not found at ${XAMP_FFMPEG_DIR}. Run pwsh ./scripts/fetch-ffmpeg.ps1 first.")
+endif()
 
 add_library(XAmpImGui STATIC
     "${XAMP_IMGUI_DIR}/imgui.cpp"
@@ -24,9 +31,29 @@ target_link_libraries(XAmpImGui PRIVATE d3d12 d3dcompiler dxgi)
 
 add_executable(X-Amp WIN32
     App/App.cpp
+    Audio/AudioEngine.cpp
+    Audio/AudioEngine.h
+    Audio/FFmpegDecoder.cpp
+    Audio/FFmpegDecoder.h
+    Audio/XAudio2Output.cpp
+    Audio/XAudio2Output.h
+    Core/BrowserModel.cpp
+    Core/BrowserModel.h
+    Core/Config.cpp
+    Core/Config.h
+    Core/Dsp/Analyzer.cpp
+    Core/Dsp/Analyzer.h
+    Core/Dsp/Equalizer.cpp
+    Core/Dsp/Equalizer.h
+    Core/Formats.cpp
+    Core/Formats.h
     Core/GamepadLogic.cpp
     Core/GamepadLogic.h
     Core/LogRotation.h
+    Core/Playlist.cpp
+    Core/Playlist.h
+    Core/Synth/DemoSynth.cpp
+    Core/Synth/DemoSynth.h
     Core/Version.h
     Platform/D3D12Renderer.cpp
     Platform/D3D12Renderer.h
@@ -34,8 +61,18 @@ add_executable(X-Amp WIN32
     Platform/GamepadInput.h
     Platform/Logger.cpp
     Platform/Logger.h
+    Platform/Win32FileSystem.cpp
+    Platform/Win32FileSystem.h
     UI/M0DebugOverlay.cpp
     UI/M0DebugOverlay.h
+    UI/PlayerUi.cpp
+    UI/PlayerUi.h
+    UI/Theme.cpp
+    UI/Theme.h
+    UI/Visualizers.cpp
+    UI/Visualizers.h
+    UI/WinampWidgets.cpp
+    UI/WinampWidgets.h
     Package.appxmanifest
 )
 
@@ -56,7 +93,14 @@ set(font_assets
     "Assets/fonts/OFL.txt"
 )
 
-target_sources(X-Amp PRIVATE ${visual_assets} ${font_assets})
+set(ffmpeg_dlls
+    "${XAMP_FFMPEG_X64}/avcodec-62.dll"
+    "${XAMP_FFMPEG_X64}/avformat-62.dll"
+    "${XAMP_FFMPEG_X64}/avutil-60.dll"
+    "${XAMP_FFMPEG_X64}/swresample-6.dll"
+)
+
+target_sources(X-Amp PRIVATE ${visual_assets} ${font_assets} ${ffmpeg_dlls})
 set_source_files_properties(${visual_assets} PROPERTIES
     VS_DEPLOYMENT_CONTENT 1
     VS_DEPLOYMENT_LOCATION "Assets"
@@ -65,6 +109,13 @@ set_source_files_properties(${font_assets} PROPERTIES
     VS_DEPLOYMENT_CONTENT 1
     VS_DEPLOYMENT_LOCATION "Assets/fonts"
 )
+foreach(dll IN LISTS ffmpeg_dlls)
+    get_filename_component(dll_name "${dll}" NAME)
+    set_source_files_properties("${dll}" PROPERTIES
+        VS_DEPLOYMENT_CONTENT 1
+        VS_SETTINGS "DeploymentContent=true;Link=${dll_name}"
+    )
+endforeach()
 
 target_compile_features(X-Amp PRIVATE cxx_std_20)
 target_compile_definitions(X-Amp PRIVATE
@@ -76,13 +127,19 @@ target_compile_definitions(X-Amp PRIVATE
 target_compile_options(X-Amp PRIVATE /W4 /EHsc)
 target_include_directories(X-Amp PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${XAMP_FFMPEG_INC}"
 )
 target_link_options(X-Amp PRIVATE /APPCONTAINER /WINMD:NO)
 target_link_libraries(X-Amp PRIVATE
     XAmpImGui
+    "${XAMP_FFMPEG_X64}/avcodec.lib"
+    "${XAMP_FFMPEG_X64}/avformat.lib"
+    "${XAMP_FFMPEG_X64}/avutil.lib"
+    "${XAMP_FFMPEG_X64}/swresample.lib"
     d3d12
     d3dcompiler
     dxgi
+    xaudio2
     windowsapp
 )
 

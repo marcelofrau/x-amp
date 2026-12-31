@@ -1,8 +1,10 @@
+#include "Audio/AudioEngine.h"
+#include "Core/Formats.h"
 #include "Core/Version.h"
 #include "Platform/D3D12Renderer.h"
 #include "Platform/GamepadInput.h"
 #include "Platform/Logger.h"
-#include "UI/M0DebugOverlay.h"
+#include "UI/PlayerUi.h"
 
 #include <imgui.h>
 
@@ -42,9 +44,9 @@ namespace System = winrt::Windows::System;
 namespace UI = winrt::Windows::UI::Core;
 
 constexpr ImWchar kGlyphRanges[] = {
-    0x0020, 0x024F, // Basic Latin + Latin-1 + Latin Extended-A/B
-    0x2000, 0x206F, // General Punctuation
-    0x2190, 0x21FF, // Arrows
+    0x0020, 0x024F,
+    0x2000, 0x206F,
+    0x2190, 0x21FF,
     0,
 };
 
@@ -57,32 +59,10 @@ ImGuiKey MapVirtualKeyToImGui(System::VirtualKey key) noexcept
     case System::VirtualKey::Right: return ImGuiKey_RightArrow;
     case System::VirtualKey::Up: return ImGuiKey_UpArrow;
     case System::VirtualKey::Down: return ImGuiKey_DownArrow;
-    case System::VirtualKey::PageUp: return ImGuiKey_PageUp;
-    case System::VirtualKey::PageDown: return ImGuiKey_PageDown;
-    case System::VirtualKey::Home: return ImGuiKey_Home;
-    case System::VirtualKey::End: return ImGuiKey_End;
     case System::VirtualKey::Enter: return ImGuiKey_Enter;
     case System::VirtualKey::Escape: return ImGuiKey_Escape;
     case System::VirtualKey::Space: return ImGuiKey_Space;
     case System::VirtualKey::Back: return ImGuiKey_Backspace;
-    case System::VirtualKey::Delete: return ImGuiKey_Delete;
-    case System::VirtualKey::A: return ImGuiKey_A;
-    case System::VirtualKey::B: return ImGuiKey_B;
-    case System::VirtualKey::C: return ImGuiKey_C;
-    case System::VirtualKey::D: return ImGuiKey_D;
-    case System::VirtualKey::E: return ImGuiKey_E;
-    case System::VirtualKey::M: return ImGuiKey_M;
-    case System::VirtualKey::O: return ImGuiKey_O;
-    case System::VirtualKey::P: return ImGuiKey_P;
-    case System::VirtualKey::Q: return ImGuiKey_Q;
-    case System::VirtualKey::R: return ImGuiKey_R;
-    case System::VirtualKey::S: return ImGuiKey_S;
-    case System::VirtualKey::T: return ImGuiKey_T;
-    case System::VirtualKey::V: return ImGuiKey_V;
-    case System::VirtualKey::W: return ImGuiKey_W;
-    case System::VirtualKey::X: return ImGuiKey_X;
-    case System::VirtualKey::Y: return ImGuiKey_Y;
-    case System::VirtualKey::Z: return ImGuiKey_Z;
     default: return ImGuiKey_None;
     }
 }
@@ -99,12 +79,9 @@ std::string VirtualKeyName(int vk)
     case System::VirtualKey::Space: return "Space";
     case System::VirtualKey::Escape: return "Esc";
     case System::VirtualKey::Tab: return "Tab";
-    case System::VirtualKey::Back: return "Back";
     default:
-        if (vk >= 'A' && vk <= 'Z')
-            return std::string(1, static_cast<char>(vk));
-        if (vk >= '0' && vk <= '9')
-            return std::string(1, static_cast<char>(vk));
+        if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk));
+        if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
         return "VK(" + std::to_string(vk) + ")";
     }
 }
@@ -159,19 +136,17 @@ public:
         window.Activated([this](auto&&, const UI::WindowActivatedEventArgs& args) {
             const bool active = args.WindowActivationState() != UI::CoreWindowActivationState::Deactivated;
             m_focused = active;
+            m_gamepad.ClearHeld();
             if (!active)
             {
-                m_gamepad.ClearHeld();
                 m_heldKeys.clear();
                 m_pointerDown = false;
                 if (ImGui::GetCurrentContext())
                     ImGui::GetIO().AddFocusEvent(false);
             }
-            else
+            else if (ImGui::GetCurrentContext())
             {
-                m_gamepad.ClearHeld();
-                if (ImGui::GetCurrentContext())
-                    ImGui::GetIO().AddFocusEvent(true);
+                ImGui::GetIO().AddFocusEvent(true);
             }
         });
 
@@ -182,24 +157,19 @@ public:
         UI::SystemNavigationManager::GetForCurrentView().BackRequested(
             [this](auto&&, const UI::BackRequestedEventArgs& args) {
                 args.Handled(true);
+                m_pendingKeys.back = true;
             });
 
         window.KeyDown([this](auto&&, const UI::KeyEventArgs& args) {
             const auto vk = args.VirtualKey();
-            const bool isFirstPress = m_heldKeys.insert(static_cast<int>(vk)).second;
+            const bool first = m_heldKeys.insert(static_cast<int>(vk)).second;
             if (ImGui::GetCurrentContext())
             {
                 const ImGuiKey imKey = MapVirtualKeyToImGui(vk);
                 if (imKey != ImGuiKey_None)
                     ImGui::GetIO().AddKeyEvent(imKey, true);
             }
-            if (isFirstPress)
-            {
-                if (vk == System::VirtualKey::T)
-                    m_cyclePaletteRequested = true;
-                else if (vk == System::VirtualKey::R)
-                    m_resetCountersRequested = true;
-            }
+            HandleKeyPress(vk, first);
         });
 
         window.KeyUp([this](auto&&, const UI::KeyEventArgs& args) {
@@ -213,15 +183,9 @@ public:
             }
         });
 
-        window.PointerMoved([this](auto&&, const UI::PointerEventArgs& args) {
-            UpdatePointer(args);
-        });
-        window.PointerPressed([this](auto&&, const UI::PointerEventArgs& args) {
-            UpdatePointer(args);
-        });
-        window.PointerReleased([this](auto&&, const UI::PointerEventArgs& args) {
-            UpdatePointer(args);
-        });
+        window.PointerMoved([this](auto&&, const UI::PointerEventArgs& args) { UpdatePointer(args); });
+        window.PointerPressed([this](auto&&, const UI::PointerEventArgs& args) { UpdatePointer(args); });
+        window.PointerReleased([this](auto&&, const UI::PointerEventArgs& args) { UpdatePointer(args); });
         window.PointerWheelChanged([this](auto&&, const UI::PointerEventArgs& args) {
             UpdatePointer(args);
             m_pendingMouseWheel += static_cast<float>(args.CurrentPoint().Properties().MouseWheelDelta()) / 120.0f;
@@ -242,7 +206,8 @@ public:
                 "app",
                 std::string("starting ") + XAmp::Core::kAppName + " v" + XAmp::Core::kAppVersionString +
                 " device_family=" + m_deviceFamily +
-                " arch=x64 local_folder=\"" + Platform::Logger::LocalFolderPath().string() + "\"");
+                " arch=x64 formats=" + std::to_string(XAmp::Core::AllFormats().size()) +
+                " local_folder=\"" + Platform::Logger::LocalFolderPath().string() + "\"");
         }
         catch (const winrt::hresult_error& error)
         {
@@ -269,14 +234,18 @@ public:
 
             LoadFontDataFromPackage();
 
+            stage = "initialize audio";
+            m_audio.Start();
+            m_playerUi.Initialize();
+
             stage = "initialize d3d12";
             const auto [width, height] = QueryPixelSize();
             m_uiScale = ComputeUiScale(width, height);
             RebuildFonts(m_uiScale);
-            m_overlay.ApplyImGuiStyle(m_uiScale);
+            ApplyActiveTheme();
 
             m_renderer.Initialize(m_window, width, height);
-            ApplyActivePaletteToRenderer();
+            ApplyActiveTheme();
 
             stage = "initialize gamepad";
             m_gamepad.Initialize();
@@ -384,6 +353,40 @@ private:
         return std::clamp(s, 0.55f, 2.5f);
     }
 
+    void HandleKeyPress(System::VirtualKey vk, bool firstPress)
+    {
+        switch (vk)
+        {
+        case System::VirtualKey::Up:    m_pendingKeys.up = true; break;
+        case System::VirtualKey::Down:  m_pendingKeys.down = true; break;
+        case System::VirtualKey::Left:  m_pendingKeys.left = true; break;
+        case System::VirtualKey::Right: m_pendingKeys.right = true; break;
+        case System::VirtualKey::Enter: if (firstPress) m_pendingKeys.accept = true; break;
+        case System::VirtualKey::Escape:
+        case System::VirtualKey::Back:  if (firstPress) m_pendingKeys.back = true; break;
+        case System::VirtualKey::Space:
+        case System::VirtualKey::C:     if (firstPress) m_pendingKeys.playPause = true; break;
+        case System::VirtualKey::Z:     if (firstPress) m_pendingKeys.prevTrack = true; break;
+        case System::VirtualKey::B:     if (firstPress) m_pendingKeys.nextTrack = true; break;
+        case System::VirtualKey::M:     if (firstPress) m_pendingKeys.mute = true; break;
+        case System::VirtualKey::T:     if (firstPress) m_pendingKeys.cycleTheme = true; break;
+        case System::VirtualKey::V:     if (firstPress) m_pendingKeys.cycleVis = true; break;
+        case System::VirtualKey::Number1: if (firstPress) m_pendingKeys.selectVis = 0; break;
+        case System::VirtualKey::Number2: if (firstPress) m_pendingKeys.selectVis = 1; break;
+        case System::VirtualKey::Number3: if (firstPress) m_pendingKeys.selectVis = 2; break;
+        case System::VirtualKey::Number4: if (firstPress) m_pendingKeys.selectVis = 3; break;
+        case System::VirtualKey::E:     if (firstPress) m_pendingKeys.toggleEq = true; break;
+        case System::VirtualKey::P:     if (firstPress) m_pendingKeys.cycleEqPreset = true; break;
+        case System::VirtualKey::O:     if (firstPress) m_pendingKeys.openBrowser = true; break;
+        case System::VirtualKey::F4:    if (firstPress) m_pendingKeys.openPrefs = true; break;
+        case System::VirtualKey::Tab:   if (firstPress) m_pendingKeys.cycleFocus = true; break;
+        case System::VirtualKey::F12:   if (firstPress) m_pendingKeys.toggleDiagnostics = true; break;
+        case System::VirtualKey::X:     if (firstPress) m_pendingKeys.addSelected = true; break;
+        case System::VirtualKey::Y:     if (firstPress) m_pendingKeys.openActions = true; break;
+        default: break;
+        }
+    }
+
     void LogDisplayInfo(std::uint32_t width, std::uint32_t height) const
     {
         const float dpi = m_display ? m_display.LogicalDpi() : 96.0f;
@@ -404,25 +407,19 @@ private:
             const auto fontPath = installPath / "Assets" / "fonts" / "Lato-Medium.ttf";
             std::ifstream input(fontPath, std::ios::binary | std::ios::ate);
             if (!input)
-            {
-                Platform::Logger::Warn("ui", "Lato-Medium.ttf not found in package; using ImGui default font");
                 return;
-            }
             const std::streamsize size = input.tellg();
             if (size <= 0)
                 return;
             m_fontBytes.resize(static_cast<std::size_t>(size));
             input.seekg(0, std::ios::beg);
             if (!input.read(reinterpret_cast<char*>(m_fontBytes.data()), size))
-            {
                 m_fontBytes.clear();
-                return;
-            }
-            Platform::Logger::Info("ui", "loaded packaged font Lato-Medium.ttf (" + std::to_string(m_fontBytes.size()) + " bytes)");
+            else
+                Platform::Logger::Info("ui", "loaded packaged font Lato-Medium.ttf (" + std::to_string(m_fontBytes.size()) + " bytes)");
         }
-        catch (const std::exception& error)
+        catch (...)
         {
-            Platform::Logger::Warn("ui", std::string("failed reading packaged font: ") + error.what());
             m_fontBytes.clear();
         }
     }
@@ -431,7 +428,7 @@ private:
     {
         ImGuiIO& io = ImGui::GetIO();
         io.Fonts->Clear();
-        const float fontPx = std::max(14.0f, std::round(24.0f * uiScale));
+        const float fontPx = std::max(14.0f, std::round(22.0f * uiScale));
         if (!m_fontBytes.empty())
         {
             ImFontConfig cfg;
@@ -453,10 +450,12 @@ private:
         io.FontDefault = io.Fonts->AddFontDefault();
     }
 
-    void ApplyActivePaletteToRenderer()
+    void ApplyActiveTheme()
     {
-        const auto& c = m_overlay.ActivePalette().clearColor;
-        m_renderer.SetClearColor(c[0], c[1], c[2], c[3]);
+        const auto& theme = m_playerUi.ActiveTheme();
+        const auto bg = theme.bgOuter.ToImVec4(1.0f);
+        m_renderer.SetClearColor(bg.x, bg.y, bg.z, 1.0f);
+        XAmp::UI::ApplyThemeToImGui(theme, m_uiScale);
     }
 
     void HandleResize()
@@ -473,7 +472,7 @@ private:
             m_uiScale = newScale;
             m_renderer.InvalidateImGuiDeviceObjects();
             RebuildFonts(m_uiScale);
-            m_overlay.ApplyImGuiStyle(m_uiScale);
+            ApplyActiveTheme();
             m_renderer.CreateImGuiDeviceObjects();
             LogDisplayInfo(width, height);
         }
@@ -485,9 +484,8 @@ private:
         const auto [width, height] = QueryPixelSize();
         m_uiScale = ComputeUiScale(width, height);
         RebuildFonts(m_uiScale);
-        m_overlay.ApplyImGuiStyle(m_uiScale);
         m_renderer.Initialize(m_window, width, height);
-        ApplyActivePaletteToRenderer();
+        ApplyActiveTheme();
     }
 
     void UpdatePointer(const UI::PointerEventArgs& args)
@@ -505,8 +503,7 @@ private:
         std::string out;
         for (int vk : m_heldKeys)
         {
-            if (!out.empty())
-                out += " + ";
+            if (!out.empty()) out += " + ";
             out += VirtualKeyName(vk);
         }
         return out;
@@ -528,19 +525,6 @@ private:
         const XAmp::Core::GamepadFrameState pad = m_gamepad.Poll(deltaSec);
         Platform::GamepadInput::SubmitToImGui(pad);
 
-        if (XAmp::Core::HasButton(pad.pressed, XAmp::Core::GamepadButton::RightThumbstick) ||
-            std::exchange(m_cyclePaletteRequested, false))
-        {
-            m_overlay.CyclePalette();
-            m_overlay.ApplyImGuiStyle(m_uiScale);
-            ApplyActivePaletteToRenderer();
-        }
-        if (XAmp::Core::HasButton(pad.pressed, XAmp::Core::GamepadButton::Y) ||
-            std::exchange(m_resetCountersRequested, false))
-        {
-            m_overlay.ResetCounters();
-        }
-
         ImGuiIO& io = ImGui::GetIO();
         if (m_pointerActive)
             io.AddMousePosEvent(m_pointerX, m_pointerY);
@@ -551,39 +535,53 @@ private:
         if (wheel != 0.0f)
             io.AddMouseWheelEvent(0.0f, wheel);
 
+        if (m_playerUi.ConsumeThemeChanged())
+            ApplyActiveTheme();
+
         m_renderer.BeginFrame(deltaSec);
 
-        XAmp::UI::M0OverlayContext ctx;
-        ctx.deviceFamily = m_deviceFamily;
-        ctx.adapterName = m_renderer.AdapterName();
-        ctx.featureLevel = m_renderer.FeatureLevelName();
-        ctx.logPath = Platform::Logger::LogFilePath().string();
-        ctx.hotplugToast = m_gamepad.ActiveToast();
-        ctx.keyboardSummary = BuildKeyboardSummary();
-        ctx.width = m_renderer.Width();
-        ctx.height = m_renderer.Height();
-        ctx.dpi = m_display ? m_display.LogicalDpi() : 96.0f;
-        ctx.uiScale = m_uiScale;
-        ctx.frameMs = m_smoothedFrameMs;
-        ctx.fps = m_smoothedFrameMs > 0.001f ? (1000.0f / m_smoothedFrameMs) : 0.0f;
-        ctx.pointerX = m_pointerX;
-        ctx.pointerY = m_pointerY;
-        ctx.pointerActive = m_pointerActive;
-        ctx.pointerDown = m_pointerDown;
-        ctx.windowFocused = m_focused;
-        ctx.suspendCount = m_suspendCount;
-        ctx.resumeCount = m_resumeCount;
-        ctx.hotplugCount = m_gamepad.HotplugEventCount();
+        XAmp::UI::M0OverlayContext diagCtx;
+        diagCtx.deviceFamily = m_deviceFamily;
+        diagCtx.adapterName = m_renderer.AdapterName();
+        diagCtx.featureLevel = m_renderer.FeatureLevelName();
+        diagCtx.logPath = Platform::Logger::LogFilePath().string();
+        diagCtx.hotplugToast = m_gamepad.ActiveToast();
+        diagCtx.keyboardSummary = BuildKeyboardSummary();
+        diagCtx.width = m_renderer.Width();
+        diagCtx.height = m_renderer.Height();
+        diagCtx.dpi = m_display ? m_display.LogicalDpi() : 96.0f;
+        diagCtx.uiScale = m_uiScale;
+        diagCtx.frameMs = m_smoothedFrameMs;
+        diagCtx.fps = m_smoothedFrameMs > 0.001f ? (1000.0f / m_smoothedFrameMs) : 0.0f;
+        diagCtx.pointerX = m_pointerX;
+        diagCtx.pointerY = m_pointerY;
+        diagCtx.pointerActive = m_pointerActive;
+        diagCtx.pointerDown = m_pointerDown;
+        diagCtx.windowFocused = m_focused;
+        diagCtx.suspendCount = m_suspendCount;
+        diagCtx.resumeCount = m_resumeCount;
+        diagCtx.hotplugCount = m_gamepad.HotplugEventCount();
 
-        m_overlay.Render(ctx, pad, deltaSec);
-        ApplyActivePaletteToRenderer();
-        m_overlay.ApplyImGuiStyle(m_uiScale);
+        const auto keys = std::exchange(m_pendingKeys, XAmp::UI::KeyActions{});
+        m_playerUi.UpdateAndRender(
+            diagCtx,
+            pad,
+            keys,
+            deltaSec,
+            m_renderer.Width(),
+            m_renderer.Height(),
+            m_uiScale);
+
+        if (m_playerUi.ConsumeThemeChanged())
+            ApplyActiveTheme();
 
         return m_renderer.EndFrame();
     }
 
     void ShutdownRuntime()
     {
+        m_playerUi.FlushPersistenceSync();
+        m_audio.Shutdown();
         m_gamepad.Shutdown();
         m_renderer.Shutdown();
         if (ImGui::GetCurrentContext())
@@ -602,6 +600,7 @@ private:
         m_gamepad.ClearHeld();
         m_heldKeys.clear();
         m_pointerDown = false;
+        m_playerUi.OnSuspend();
         m_renderer.WaitForGpu();
         Platform::Logger::Info("app", "suspending (count=" + std::to_string(m_suspendCount) + ")");
         Platform::Logger::Flush();
@@ -615,6 +614,7 @@ private:
         m_heldKeys.clear();
         m_lastFrame = std::chrono::steady_clock::now();
         m_pendingResize = true;
+        m_playerUi.OnResume();
         Platform::Logger::Info("app", "resuming (count=" + std::to_string(m_resumeCount) + ")");
     }
 
@@ -623,7 +623,9 @@ private:
     Display::DisplayInformation::DpiChanged_revoker m_dpiChanged;
     Platform::D3D12Renderer m_renderer;
     Platform::GamepadInput m_gamepad;
-    XAmp::UI::M0DebugOverlay m_overlay;
+    Audio::AudioEngine m_audio;
+    XAmp::UI::PlayerUi m_playerUi{ m_audio };
+    XAmp::UI::KeyActions m_pendingKeys{};
     std::vector<unsigned char> m_fontBytes;
     std::set<int> m_heldKeys;
     std::string m_deviceFamily = "Unknown";
@@ -641,8 +643,6 @@ private:
     bool m_visible = true;
     bool m_closed = false;
     bool m_pendingResize = false;
-    bool m_cyclePaletteRequested = false;
-    bool m_resetCountersRequested = false;
 };
 
 class AppSource : public winrt::implements<AppSource, Core::IFrameworkViewSource>
@@ -660,7 +660,6 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
     try
     {
-        // CoreApplication creates the view's UI thread; the entry thread uses the MTA.
         winrt::init_apartment();
         winrt::Windows::ApplicationModel::Core::CoreApplication::Run(winrt::make<XAmp::AppSource>());
     }
