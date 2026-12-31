@@ -11,7 +11,7 @@
 
 ### UWP package artwork
 
-The package artwork is derived from the [emblem](assets/Gemini_Generated_Image_e8eae94eca5f66fc.png), [waveform background](assets/Gemini_Generated_Image_f9ad1217db567004.jpeg) and [transparent wordmark composition](assets/Gemini_Generated_Image_f9ad1217db567004.png). Small shell icons use the emblem alone on transparency. Square tiles layer the emblem on the waveform; the wide tile and splash use the full composition. The splash fades into the manifest's `#101820` background, which also matches the app's first frame.
+The package artwork is derived from the [emblem](assets/Gemini_Generated_Image_e8eae94eca5f66fc.png), [waveform background](assets/Gemini_Generated_Image_f9ad1217db567004.jpeg) and [transparent wordmark composition](assets/Gemini_Generated_Image_f9ad1217db567004.png). Small shell icons use the emblem alone on transparency. Square tiles layer the emblem on the waveform; the wide tile combines the wordmark artwork with the waveform. The splash uses only the wordmark artwork on a transparent PNG canvas. UWP supplies the surrounding `#101820` color separately, matching the app's first frame.
 
 The manifest refers to the base images under `X-Amp/Assets`; the package also includes 200% assets and unplated shell icons at 16, 24, 32, 48 and 256 px. The splash is 620×300 at 100% and 1240×600 at 200%.
 
