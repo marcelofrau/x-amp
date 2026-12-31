@@ -2,39 +2,38 @@ param(
     [switch]$Deep
 )
 
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path $PSScriptRoot -Parent
+
 Write-Host "Cleaning X-Amp build artifacts..." -ForegroundColor Cyan
 
 $paths = @(
+    "build",
+    "AppPackages",
     "X-Amp\bin",
     "X-Amp\obj",
-    "AppPackages",
     "x64",
     "x86",
     "ARM"
 )
 
-foreach ($path in $paths) {
-    if (Test-Path $path) {
-        Remove-Item -Path $path -Recurse -Force
-        Write-Host "  Removed: $path" -ForegroundColor Gray
+foreach ($relative in $paths) {
+    $full = Join-Path $repoRoot $relative
+    if (Test-Path -LiteralPath $full) {
+        Remove-Item -LiteralPath $full -Recurse -Force
+        Write-Host "  Removed: $relative" -ForegroundColor Gray
     }
 }
 
 if ($Deep) {
-    Write-Host "Deep clean: removing packages and logs..." -ForegroundColor Yellow
-    
-    $deepPaths = @(
-        "X-Amp\packages",
-        "packages",
-        "logs"
-    )
-    
-    foreach ($path in $deepPaths) {
-        if (Test-Path $path) {
-            Remove-Item -Path $path -Recurse -Force
-            Write-Host "  Removed: $path" -ForegroundColor Gray
+    Write-Host "Deep clean: removing package caches..." -ForegroundColor Yellow
+    foreach ($relative in @("X-Amp\packages", "packages")) {
+        $full = Join-Path $repoRoot $relative
+        if (Test-Path -LiteralPath $full) {
+            Remove-Item -LiteralPath $full -Recurse -Force
+            Write-Host "  Removed: $relative" -ForegroundColor Gray
         }
     }
 }
 
-Write-Host "Clean complete!" -ForegroundColor Green
+Write-Host "Clean complete! (User LocalState is untouched.)" -ForegroundColor Green

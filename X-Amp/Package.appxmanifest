@@ -5,7 +5,7 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   IgnorableNamespaces="uap mp rescap">
-  <Identity Name="X-Amp.Xbox" Publisher="CN=X-Amp Dev" Version="0.1.0.5" />
+  <Identity Name="X-Amp.Xbox" Publisher="CN=X-Amp Dev" Version="0.1.0.6" />
   <mp:PhoneIdentity PhoneProductId="c21fcdd4-8f04-4b6e-a2b2-1c1f95180d92" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
   <Properties>
     <DisplayName>X-Amp</DisplayName>

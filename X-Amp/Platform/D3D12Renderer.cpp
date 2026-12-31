@@ -1,0 +1,421 @@
+#include "D3D12Renderer.h"
+#include "Logger.h"
+
+#include <imgui.h>
+#include <imgui_impl_dx12.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+
+namespace XAmp::Platform
+{
+namespace
+{
+using Microsoft::WRL::ComPtr;
+
+std::string FormatHResult(HRESULT hr)
+{
+    char buffer[32]{};
+    std::snprintf(buffer, sizeof(buffer), "0x%08X", static_cast<unsigned int>(hr));
+    return buffer;
+}
+
+void CheckHr(HRESULT result, const char* operation)
+{
+    if (FAILED(result))
+    {
+        throw std::runtime_error(
+            std::string(operation) + " failed (" + FormatHResult(result) + ")");
+    }
+}
+
+std::string WideToUtf8(const wchar_t* wide)
+{
+    if (!wide || !*wide)
+        return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1)
+        return {};
+    std::string utf8(static_cast<std::size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8.data(), needed, nullptr, nullptr);
+    return utf8;
+}
+
+const char* FeatureLevelToString(D3D_FEATURE_LEVEL level) noexcept
+{
+    switch (level)
+    {
+    case D3D_FEATURE_LEVEL_12_2: return "12_2";
+    case D3D_FEATURE_LEVEL_12_1: return "12_1";
+    case D3D_FEATURE_LEVEL_12_0: return "12_0";
+    case D3D_FEATURE_LEVEL_11_1: return "11_1";
+    case D3D_FEATURE_LEVEL_11_0: return "11_0";
+    default: return "11_0";
+    }
+}
+
+D3D12_RESOURCE_BARRIER TransitionBarrier(
+    ID3D12Resource* resource,
+    D3D12_RESOURCE_STATES before,
+    D3D12_RESOURCE_STATES after) noexcept
+{
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = resource;
+    barrier.Transition.StateBefore = before;
+    barrier.Transition.StateAfter = after;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    return barrier;
+}
+}
+
+D3D12Renderer::~D3D12Renderer()
+{
+    Shutdown();
+}
+
+void D3D12Renderer::SetClearColor(float r, float g, float b, float a) noexcept
+{
+    m_clearColor = { r, g, b, a };
+}
+
+void D3D12Renderer::Initialize(
+    const winrt::Windows::UI::Core::CoreWindow& window,
+    std::uint32_t width,
+    std::uint32_t height)
+{
+    if (m_device)
+        return;
+
+    m_window = window;
+    m_width = std::max(1u, width);
+    m_height = std::max(1u, height);
+
+    CreateDeviceResources();
+    CreateWindowResources(window);
+
+    const D3D12_CPU_DESCRIPTOR_HANDLE fontCpu = m_srvHeap->GetCPUDescriptorHandleForHeapStart();
+    const D3D12_GPU_DESCRIPTOR_HANDLE fontGpu = m_srvHeap->GetGPUDescriptorHandleForHeapStart();
+    if (!ImGui_ImplDX12_Init(
+            m_device.Get(),
+            static_cast<int>(kFrameCount),
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            m_srvHeap.Get(),
+            fontCpu,
+            fontGpu))
+    {
+        throw std::runtime_error("ImGui_ImplDX12_Init failed");
+    }
+    m_imguiBackendInitialized = true;
+
+    Logger::Info(
+        "d3d12",
+        "initialized adapter=\"" + m_adapterName +
+        "\" feature_level=" + m_featureLevelName +
+        " backbuffer=" + std::to_string(m_width) + "x" + std::to_string(m_height) +
+        " buffers=" + std::to_string(kFrameCount));
+}
+
+void D3D12Renderer::Shutdown()
+{
+    if (!m_device)
+        return;
+
+    try
+    {
+        WaitForGpu();
+    }
+    catch (...)
+    {
+    }
+
+    if (m_imguiBackendInitialized)
+    {
+        ImGui_ImplDX12_Shutdown();
+        m_imguiBackendInitialized = false;
+    }
+
+    ReleaseRenderTargets();
+    for (FrameResources& frame : m_frames)
+        frame.allocator.Reset();
+
+    m_commandList.Reset();
+    m_swapChain.Reset();
+    m_srvHeap.Reset();
+    m_rtvHeap.Reset();
+    m_queue.Reset();
+    m_fence.Reset();
+    m_device.Reset();
+    m_factory.Reset();
+
+    if (m_fenceEvent)
+    {
+        CloseHandle(m_fenceEvent);
+        m_fenceEvent = nullptr;
+    }
+
+    m_window = nullptr;
+    Logger::Info("d3d12", "renderer shut down cleanly");
+}
+
+void D3D12Renderer::CreateDeviceResources()
+{
+    UINT factoryFlags = 0;
+#if defined(_DEBUG)
+    ComPtr<ID3D12Debug> debug;
+    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(debug.GetAddressOf()))))
+    {
+        debug->EnableDebugLayer();
+        factoryFlags |= DXGI_CREATE_FACTORY_DEBUG;
+    }
+#endif
+
+    HRESULT hr = CreateDXGIFactory2(factoryFlags, IID_PPV_ARGS(m_factory.GetAddressOf()));
+    if (FAILED(hr) && factoryFlags != 0)
+    {
+        factoryFlags = 0;
+        hr = CreateDXGIFactory2(0, IID_PPV_ARGS(m_factory.GetAddressOf()));
+    }
+    CheckHr(hr, "CreateDXGIFactory2");
+
+    ComPtr<IDXGIAdapter1> adapter;
+    if (SUCCEEDED(m_factory->EnumAdapters1(0, adapter.GetAddressOf())) && adapter)
+    {
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)))
+            m_adapterName = WideToUtf8(desc.Description);
+    }
+
+    CheckHr(
+        D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(m_device.GetAddressOf())),
+        "D3D12CreateDevice");
+
+    constexpr D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_12_0,
+        D3D_FEATURE_LEVEL_12_1,
+    };
+    D3D12_FEATURE_DATA_FEATURE_LEVELS levelQuery{};
+    levelQuery.NumFeatureLevels = static_cast<UINT>(std::size(levels));
+    levelQuery.pFeatureLevelsRequested = levels;
+    if (SUCCEEDED(m_device->CheckFeatureSupport(
+            D3D12_FEATURE_FEATURE_LEVELS, &levelQuery, sizeof(levelQuery))))
+    {
+        m_featureLevelName = FeatureLevelToString(levelQuery.MaxSupportedFeatureLevel);
+    }
+
+    D3D12_COMMAND_QUEUE_DESC queueDesc{};
+    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    CheckHr(
+        m_device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(m_queue.GetAddressOf())),
+        "CreateCommandQueue");
+
+    D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
+    rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    rtvDesc.NumDescriptors = kFrameCount;
+    CheckHr(
+        m_device->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(m_rtvHeap.GetAddressOf())),
+        "CreateDescriptorHeap(RTV)");
+    m_rtvIncrement = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+    D3D12_DESCRIPTOR_HEAP_DESC srvDesc{};
+    srvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    srvDesc.NumDescriptors = kSrvDescriptorCount;
+    srvDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    CheckHr(
+        m_device->CreateDescriptorHeap(&srvDesc, IID_PPV_ARGS(m_srvHeap.GetAddressOf())),
+        "CreateDescriptorHeap(SRV)");
+
+    for (FrameResources& frame : m_frames)
+    {
+        CheckHr(
+            m_device->CreateCommandAllocator(
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                IID_PPV_ARGS(frame.allocator.GetAddressOf())),
+            "CreateCommandAllocator");
+    }
+
+    CheckHr(
+        m_device->CreateCommandList(
+            0,
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            m_frames.front().allocator.Get(),
+            nullptr,
+            IID_PPV_ARGS(m_commandList.GetAddressOf())),
+        "CreateCommandList");
+    CheckHr(m_commandList->Close(), "Close initial command list");
+
+    CheckHr(
+        m_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(m_fence.GetAddressOf())),
+        "CreateFence");
+    m_fenceEvent = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
+    if (!m_fenceEvent)
+        throw std::runtime_error("CreateEventEx for D3D12 fence failed");
+}
+
+void D3D12Renderer::CreateWindowResources(const winrt::Windows::UI::Core::CoreWindow& window)
+{
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = m_width;
+    desc.Height = m_height;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = kFrameCount;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+
+    ComPtr<IDXGISwapChain1> swapChain;
+    CheckHr(
+        m_factory->CreateSwapChainForCoreWindow(
+            m_queue.Get(),
+            reinterpret_cast<IUnknown*>(winrt::get_abi(window)),
+            &desc,
+            nullptr,
+            swapChain.GetAddressOf()),
+        "CreateSwapChainForCoreWindow");
+    CheckHr(swapChain.As(&m_swapChain), "Query IDXGISwapChain3");
+
+    CreateRenderTargets();
+}
+
+void D3D12Renderer::CreateRenderTargets()
+{
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    for (std::uint32_t i = 0; i < kFrameCount; ++i)
+    {
+        FrameResources& frame = m_frames[i];
+        CheckHr(
+            m_swapChain->GetBuffer(i, IID_PPV_ARGS(frame.target.GetAddressOf())),
+            "GetBuffer");
+        frame.rtv = handle;
+        m_device->CreateRenderTargetView(frame.target.Get(), nullptr, handle);
+        handle.ptr += m_rtvIncrement;
+    }
+}
+
+void D3D12Renderer::ReleaseRenderTargets()
+{
+    for (FrameResources& frame : m_frames)
+    {
+        frame.target.Reset();
+        frame.fenceValue = 0;
+    }
+}
+
+void D3D12Renderer::Resize(std::uint32_t width, std::uint32_t height)
+{
+    width = std::max(1u, width);
+    height = std::max(1u, height);
+    if (!m_swapChain || (m_width == width && m_height == height))
+    {
+        m_width = width;
+        m_height = height;
+        return;
+    }
+
+    WaitForGpu();
+    ReleaseRenderTargets();
+    CheckHr(
+        m_swapChain->ResizeBuffers(kFrameCount, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 0),
+        "ResizeBuffers");
+    m_width = width;
+    m_height = height;
+    CreateRenderTargets();
+
+    Logger::Info(
+        "d3d12",
+        "resized backbuffer=" + std::to_string(m_width) + "x" + std::to_string(m_height));
+}
+
+void D3D12Renderer::InvalidateImGuiDeviceObjects()
+{
+    if (!m_imguiBackendInitialized)
+        return;
+    WaitForGpu();
+    ImGui_ImplDX12_InvalidateDeviceObjects();
+}
+
+bool D3D12Renderer::CreateImGuiDeviceObjects()
+{
+    if (!m_imguiBackendInitialized)
+        return false;
+    return ImGui_ImplDX12_CreateDeviceObjects();
+}
+
+void D3D12Renderer::BeginFrame(float deltaSeconds)
+{
+    ImGui_ImplDX12_NewFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = { static_cast<float>(m_width), static_cast<float>(m_height) };
+    io.DeltaTime = std::max(deltaSeconds, 1.0f / 1000.0f);
+    ImGui::NewFrame();
+}
+
+HRESULT D3D12Renderer::EndFrame()
+{
+    ImGui::Render();
+
+    const std::uint32_t frameIndex = m_swapChain->GetCurrentBackBufferIndex();
+    FrameResources& frame = m_frames[frameIndex];
+    WaitForFence(frame.fenceValue);
+
+    CheckHr(frame.allocator->Reset(), "Reset frame command allocator");
+    CheckHr(m_commandList->Reset(frame.allocator.Get(), nullptr), "Reset command list");
+
+    const auto toRenderTarget = TransitionBarrier(
+        frame.target.Get(),
+        D3D12_RESOURCE_STATE_PRESENT,
+        D3D12_RESOURCE_STATE_RENDER_TARGET);
+    m_commandList->ResourceBarrier(1, &toRenderTarget);
+
+    m_commandList->ClearRenderTargetView(frame.rtv, m_clearColor.data(), 0, nullptr);
+    m_commandList->OMSetRenderTargets(1, &frame.rtv, FALSE, nullptr);
+    ID3D12DescriptorHeap* heaps[] = { m_srvHeap.Get() };
+    m_commandList->SetDescriptorHeaps(1, heaps);
+
+    ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), m_commandList.Get());
+
+    const auto toPresent = TransitionBarrier(
+        frame.target.Get(),
+        D3D12_RESOURCE_STATE_RENDER_TARGET,
+        D3D12_RESOURCE_STATE_PRESENT);
+    m_commandList->ResourceBarrier(1, &toPresent);
+    CheckHr(m_commandList->Close(), "Close command list");
+
+    ID3D12CommandList* commandLists[] = { m_commandList.Get() };
+    m_queue->ExecuteCommandLists(1, commandLists);
+
+    const HRESULT presentHr = m_swapChain->Present(1, 0);
+    if (FAILED(presentHr))
+        return presentHr;
+
+    frame.fenceValue = m_nextFenceValue++;
+    CheckHr(m_queue->Signal(m_fence.Get(), frame.fenceValue), "Signal frame fence");
+    return S_OK;
+}
+
+void D3D12Renderer::WaitForFence(std::uint64_t value)
+{
+    if (value == 0 || m_fence->GetCompletedValue() >= value)
+        return;
+
+    CheckHr(m_fence->SetEventOnCompletion(value, m_fenceEvent), "SetEventOnCompletion");
+    if (WaitForSingleObjectEx(m_fenceEvent, INFINITE, FALSE) != WAIT_OBJECT_0)
+        throw std::runtime_error("WaitForSingleObjectEx on D3D12 fence failed");
+}
+
+void D3D12Renderer::WaitForGpu()
+{
+    if (!m_queue || !m_fence)
+        return;
+
+    const std::uint64_t value = m_nextFenceValue++;
+    CheckHr(m_queue->Signal(m_fence.Get(), value), "Signal GPU fence");
+    WaitForFence(value);
+}
+}

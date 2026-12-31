@@ -58,6 +58,22 @@
 - The previous STA initialization failed activation (`0x8027025B`) on Xbox and Windows. Version `0.1.0.3` uses the C++/WinRT MTA entry thread and adds a Direct2D/DirectWrite greeting screen and new tile art.
 - On Xbox, Device Portal launched `0.1.0.3` and the app logged `presented Hello, world!` after its first successful swap chain present. A Windows launch produced the same log. Controller behavior and future player UI remain separate milestones.
 
+## M0-04..M0-07 D3D12 + ImGui + WGI Gamepad + Logger + CI (`0.1.0.6`, 2026-12-31)
+
+- Vendored Dear ImGui `v1.89.5 WIP` (MIT, `X-Amp/third_party/imgui/` including `backends/imgui_impl_dx12.*`) and bundled `Lato-Medium.ttf` + `OFL.txt` under `X-Amp/Assets/fonts/` (deployed to `Assets/fonts`).
+- Built `XAmpImGui` static library (`/W0`, dynamic UWP CRT) while keeping `/W4` warning-free across all X-Amp C++20 sources.
+- Replaced temporary D2D `StartupScreen` with `Platform/D3D12Renderer.*` (3-buffer flip-discard CoreWindow swap chain, fence sync, adapter/feature-level logging, dynamic clear color, font-atlas rebuild on scale change, `DXGI_ERROR_DEVICE_REMOVED`/`RESET` recovery).
+- Implemented pure C++20 `Core/GamepadLogic.*` (16 digital inputs incl. digital triggers >= 0.15, radial deadzones 0.35 L / 0.15 R, 300 ms / 80 ms directional repeat, focus-loss `ClearHeld()` + resume rebaseline preventing synthetic press edges) and `Platform/GamepadInput.*` (WGI polling + `GamepadAdded`/`GamepadRemoved` hotplug logging/toasts + `ImGuiKey_Gamepad*` submission).
+- Upgraded `Platform/Logger.*` + `Core/LogRotation.h` to UTC ms ISO lines (`YYYY-MM-DDTHH:MM:SS.mmmZ L [comp] msg`), 2 MB rotation to `xamp.1.log`, `OutputDebugStringA` debug mirror, and recent-lines buffer for the M0 overlay.
+- Added `UI/M0DebugOverlay.*`: 10-foot safe-area guide, D3D12/FPS/DPI header, 16-button live state + press counters, dual analog stick deadzone radars, LT/RT bars, placeholder palette switcher (`R3`/`T`), keyboard/mouse fallback readout, and recent log tail.
+- Updated `scripts/common.ps1` (supports VS2022 Community/Professional/Enterprise while excluding BuildTools and VS18), `scripts/clean.ps1` (cleans `build/` and `AppPackages/` without touching LocalState), `.github/workflows/ci.yml` (native CMake/VS2022 build, test, package), and `AGENTS.md`.
+- Proof commands (2026-12-31):
+  - `pwsh ./scripts/build.ps1 -Configuration Debug` -> 0 C++ warnings, `X-Amp_0.1.0.6_x64_Debug.msix`, 15/15 `X-Amp.Tests` passed.
+  - `pwsh ./scripts/build.ps1 -Configuration Release` -> 0 C++ warnings, 15/15 `X-Amp.Tests` passed.
+  - `pwsh ./scripts/package.ps1 -Configuration Release` -> `AppPackages/X-Amp_0.1.0.6_x64.zip` and signed `X-Amp_0.1.0.6_x64.msix` (verified `X-Amp.exe`, `AppxManifest.xml`, `Assets/fonts/Lato-Medium.ttf`, `OFL.txt`).
+  - PC UWP runtime proof (`Add-AppxPackage -Register` on `build/runtime-check-0.1.0.6`): launched cleanly, logged `NVIDIA GeForce RTX 4070 SUPER` FL `12_1`, `loaded packaged font Lato-Medium.ttf (636396 bytes)`, `gamepad polling initialized`, and `first ImGui frame presented`.
+- Remaining to close M0: deploy `0.1.0.6` to Xbox Developer Mode (`pwsh ./scripts/deploy-xbox.ps1 -SkipCertificateCheck`), verify all controller buttons (`A/B/X/Y/LB/RB/LT/RT/View/Menu/L3/R3/D-pad/Sticks`), hotplug, and suspend/resume on console (`M0-08`/`M0-09`).
+
 ## Issues / Changes
 
 - 2026-12-20: `vswhere -latest` selects VS 18 on this host. M0 build script must filter Visual Studio 2022 and prefer the Community installation when available.

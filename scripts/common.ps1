@@ -8,15 +8,28 @@ function Initialize-XAmpToolchain {
         throw 'Visual Studio Installer (vswhere.exe) was not found.'
     }
 
-    $script:vs2022 = & $vswhere `
-        -version '[17.0,18.0)' `
-        -products Microsoft.VisualStudio.Product.Community `
-        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-        -property installationPath |
-        Where-Object { Test-Path (Join-Path $_ 'Common7\IDE\devenv.exe') } |
-        Select-Object -First 1
-    if (-not $vs2022) {
-        throw 'Visual Studio 2022 Community with the C++ toolchain was not found.'
+    $products = @(
+        'Microsoft.VisualStudio.Product.Community',
+        'Microsoft.VisualStudio.Product.Professional',
+        'Microsoft.VisualStudio.Product.Enterprise'
+    )
+    $script:vs2022 = $null
+    foreach ($product in $products) {
+        $candidate = & $vswhere `
+            -version '[17.0,18.0)' `
+            -products $product `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath |
+            Where-Object { Test-Path (Join-Path $_ 'Common7\IDE\devenv.exe') } |
+            Select-Object -First 1
+        if ($candidate) {
+            $script:vs2022 = $candidate
+            break
+        }
+    }
+
+    if (-not $script:vs2022) {
+        throw 'Visual Studio 2022 (Community/Professional/Enterprise) with the C++ x64 toolchain was not found.'
     }
     if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
         throw 'CMake was not found on PATH.'

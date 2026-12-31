@@ -32,13 +32,13 @@ Detail: [plans/M0.md](plans/M0.md).
 
 - [x] M0-01 Inspect sibling references (`UWP-ImGui-Frontend`, `x-files`) for proven UWP C++ manifest/build/swapchain; record chosen patterns. Evidence: `docs/plans/M0-NOTES.md` (2026-12-20).
 - [x] M0-02 Remove old C# scaffold project/dependencies or replace project tree; update .sln/platform x64. Evidence: `docs/plans/M0-NOTES.md` and Debug MSIX/test run (2026-12-20).
-- [ ] M0-03 Create native UWP C++20 vcxproj + manifest (Identity, `runFullTrust`, `broadFileSystemAccess`, `removableStorage`, `expandedResources`, logo assets).
-- [ ] M0-04 Vendored ImGui commit pinned + D3D12 backend; render initial themed test frame; resize/DPI baseline.
-- [ ] M0-05 App lifecycle (IFrameworkView/CoreApplication), suspend/resume hooks, clean exit.
-- [ ] M0-06 Gamepad polling + button/stick debug overlay + keyboard debug fallback; hotplug toast/log.
-- [ ] M0-07 LocalState logger with rotation; startup environment log; test log path on Xbox.
-- [ ] M0-08 UWP build script (VS2022 MSBuild), tests console project skeleton, package script; CI workflow updated to build/package/test.
-- [ ] M0-09 Xbox Developer Mode deploy (`DEPLOY-XBOX.md`) and boot/input/log proof.
+- [x] M0-03 Create native UWP C++20 vcxproj + manifest (Identity, `runFullTrust`, `broadFileSystemAccess`, `removableStorage`, `expandedResources`, logo assets). Evidence: `X-Amp/CMakeLists.txt`, `X-Amp/Package.appxmanifest`, `AppPackages/X-Amp_0.1.0.6_x64.zip` (2026-12-31).
+- [x] M0-04 Vendored ImGui commit pinned + D3D12 backend; render initial themed test frame; resize/DPI baseline. Evidence: `X-Amp/third_party/imgui` (v1.89.5 WIP), `X-Amp/Platform/D3D12Renderer.*`, PC runtime log `first ImGui frame presented` (2026-12-31).
+- [x] M0-05 App lifecycle (IFrameworkView/CoreApplication), suspend/resume hooks, clean exit. Evidence: `X-Amp/App/App.cpp` (MTA init, Suspending/Resuming, visibility/focus/device-lost handling) (2026-12-31).
+- [x] M0-06 Gamepad polling + button/stick debug overlay + keyboard debug fallback; hotplug toast/log. Evidence: `X-Amp/Core/GamepadLogic.*`, `X-Amp/Platform/GamepadInput.*`, `X-Amp/UI/M0DebugOverlay.*`, 15 unit tests passing (2026-12-31).
+- [x] M0-07 LocalState logger with rotation; startup environment log; test log path on Xbox. Evidence: `X-Amp/Core/LogRotation.h`, `X-Amp/Platform/Logger.*`, log rotation tests + PC `LocalState/logs/xamp.log` (2026-12-31; Xbox re-verify in M0-09).
+- [x] M0-08 UWP build script (VS2022 MSBuild), tests console project skeleton, package script; CI workflow updated to build/package/test. Evidence: `scripts/build.ps1`, `scripts/package.ps1`, `scripts/clean.ps1`, `.github/workflows/ci.yml`, Debug+Release builds & 15/15 tests green (2026-12-31).
+- [ ] M0-09 Xbox Developer Mode deploy (`DEPLOY-XBOX.md`) and boot/input/log proof for `0.1.0.6` D3D12/ImGui/Gamepad build (prior `0.1.0.3` boot proven).
 - [ ] M0-10 M0 feedback and exit gate.
 
 ## M1 Checklist — Parity Playback Core

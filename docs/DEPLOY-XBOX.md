@@ -22,7 +22,7 @@ Run `pwsh ./scripts/package.ps1`, then open `https://<xbox-ip>:11443`. In Dev Ho
 
 ## Verify on the console
 
-Open X-Amp from its Dev Home tile. The startup screen shows **X-AMP** and **Hello, world!**. For startup diagnostics, use Device Portal's file explorer to find `LocalAppData/<X-Amp package family>/LocalState/logs/xamp.log`. A successful first frame logs `presented Hello, world!`.
+Open X-Amp from its Dev Home tile. The M0 diagnostic screen renders over Direct3D 12 + ImGui with a 10-foot safe-area guide, live controller button/stick/trigger diagnostics (all 16 digital inputs, analog sticks with deadzone rings, hotplug toasts), palette switcher (`R3` / `T`), and recent log tail. For startup diagnostics, use Device Portal's file explorer to find `LocalAppData/<X-Amp package family>/LocalState/logs/xamp.log`. A successful first frame logs `first ImGui frame presented`.
 
 ## Visual Studio
 
