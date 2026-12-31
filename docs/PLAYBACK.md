@@ -1,201 +1,53 @@
-# Playback — X-Amp
+# Playback, DSP, and Audio Pipeline — X-Amp
 
-## Overview
+**Status:** design plan. Exact `tui-amp` constants must be checked against source during port slices; this doc defines the platform design and parity targets.
 
-X-Amp uses a pluggable playback architecture. Multiple `IPlaybackEngine` implementations handle different media sources.
+## 1. Decoding Strategy
 
-## Architecture
+- Link FFmpeg shared libraries raw C API: `libavformat`, `libavcodec`, `libavutil`, `libswresample`, optionally `libavfilter` NOT required for M1 (do EQ in own DSP). Obtain headers/libs/import libs from pinned `FFmpegInteropX.UWP.FFmpeg` 8.1.2 NuGet package (raw binaries only; inspect package layout for UWP include/lib paths; no managed FFmpegInteropX assembly referenced). Confirm license notices shipped.
+- Open local files through custom AVIO using Win32 FromApp/`StorageFile` streams. First try direct FFmpeg file protocol under broadFileSystemAccess with `file:` URL; if blocked or not robust on Xbox, custom AVIO read/seek supplied by platform stream layer (`Platform/Win32FileSystem`) avoiding FFmpeg opening handles itself. Chosen path proven in M1 Xbox smoke test; log both codec info.
+- Decode loop owns `AVFormatContext`, codec context, packet/frame, resampler. For audio-only: select best audio stream (or chosen subsong stream); for future MIDI/tracker native engines see [FORMATS.md](FORMATS.md).
+- Output format to DSP: interleaved f32 stereo 48 kHz (or planar converted per DSP implementation; define fixed interleaved to match XAudio2). Use `swresample` for channel layout conversion, sample-rate conversion, sample-format; handle >2 channels: M1 downmix per default swresample matrix (document), stderr? No extra.
+- No FFmpeg filtergraph for EQ: own 10-band biquad port from tui is deterministic and testable.
+- FFmpeg network/protocols disabled in M1–M3 (local file only). Do not register network protocols for attack surface; M4 streaming evaluates separately and validates under UWP.
+- Decode error: flush/destroy, report track error with filename and FFmpeg error text to UI/log. Policy: toast "Cannot play <name>" + log; if normal playback and playlist has next, advance per tui behavior (verify `tui-amp` failure path; implement deterministic auto-advance for broken track under repeat/playlist rules; if current was only/ repeat off stop). Never leave UI "playing" with silence.
+- Seek: tell FFmpeg `av_seek_frame`/`avformat_seek_file` to target timestamp with `AVSEEK_FLAG_BACKWARD`, then decode/drop until target sample; reset decoder/resampler/EQ/analyzer state; flush output. Because seeking after resample needs exact PCM frame target, compute target sample from seconds*48000 and drop decoded frames until target; target reported to UI after flush. Continuous seek from UI sends coalesced target positions (max ~15 Hz), engine applies latest target at decode loop iteration to avoid thrash.
+- End of stream: drain codec/resampler, signal EOS with total decoded frames; UI/audio waits for ring drain then handles repeat/advance exactly once. Avoid EOS races with seek.
 
-```
-PlaybackManager
-├── IPlaybackEngine (current)
-│   ├── NativePlaybackEngine    (Phase 1: Windows.Media.Playback)
-│   ├── FFmpegPlaybackEngine    (Phase 2: FFmpeg via FFmpegAutoGen)
-│   └── DLNAPlaybackEngine      (Phase 2: HTTP streaming)
-├── Playlist
-└── AudioAnalyzer
-```
+## 2. XAudio2 Output
 
-## IPlaybackEngine Interface
+- Initialize COM (`CoInitializeEx` appropriate MTA for audio engine? XAudio2 callbacks must not use UI STA wait; follow UWP XAudio2 sample). Create `IXAudio2`, mastering voice at 48 kHz stereo float (`XAUDIO2_DEFAULT_CHANNELS` = 2, `XAUDIO2_DEFAULT_SAMPLERATE` = 48000, `AudioCategory_Media`). Verify mastering voice accepts requested format on Xbox; if device mix format mismatch, XAudio2 resamples mastering automatically or create source in device format? XAudio2 source voice submits 48k float stereo and mastering voice matching device settings may need explicit format. Plan: query mastering voice input format? Standard XAudio2 uses `XAUDIO2_DEFAULT_CHANNELS/SAMPLE_RATE` matching device mix; source voice format must match mastering. To guarantee our DSP at 48k output, create mastering voice with explicit 48 kHz stereo float format if supported; XAudio2 will resample to device mix. If not accepted, resample final output with swresample to device format and adjust analyzer? Analyzer stays pre-output 48k. Verify on Xbox in M1. Log actual format.
+- Submit fixed buffers of 10 ms (480 frames stereo, 3840 bytes) from UI audio pump thread (UI thread) reading PCM ring; prefill ring ~200 ms before starting source voice; keep ~60–120 ms queued by submitting when `GetState().BuffersQueued < 8` and ring has ≥10 ms. Each buffer's memory owned by audio service pool (e.g., 16 buffers reused after `OnBufferEnd` via atomic flag; callback sets completion event/counter only). Never free in callback. Lighter alternative: `SubmitSourceBuffer` copies buffer content? XAudio2 does NOT copy memory for non-loop; buffer must remain valid until consumed. Use fixed pool of 16 buffers and atomic free indices; callback just marks buffer index consumed in lock-free ring and `SamplesPlayed` increments naturally when consumed. UI pump checks free list each frame. Buffer 10ms; ring capacity 4096*? Let's size PCM ring 16384 frames (~341 ms) so jitter tolerated. Prefill threshold 4800 frames (100ms) before start/resume; if underrun log and rebuffer (pause? tui-like stop submission and resume when ring has threshold; avoid choppy loops).
+- Callback thread rules: OnBufferEnd only updates atomics + `SetEvent` for waitable? No XAudio2 blocking; no allocations/logs/locks. Volume/balance done in DSP pre-ring; no SetVolume calls needed except maybe silence; avoid callback parameter changes.
+- Position: authoritative played frames = source voice `GetState().SamplesPlayed` (counts frames? samples per channel; divide by channels) minus queued-but-unplayed? `SamplesPlayed` counts consumed samples up to current; add track base offset. UI polls 10 Hz, interpolates elapsed between polls using QPC delta while playing. On underrun/pause source voice stop resets? XAudio2 source voice can Stop/Start preserving SamplesPlayed? Stop then Start resets? Need verify XAudio2 docs empirically: `SamplesPlayed` cumulative since voice start? If Start resets counter, maintain accumulated played offset at every Stop and derive. Plan audio service tracks accumulated frames explicitly; tests/logs on hardware prove seek display. Simpler robust: track frames submitted and consumed via callback completions; at start of playback segment record voice `SamplesPlayed` baseline. Update at pause/stop; position = base + (currentSamples - baseline). Verify on Xbox.
+- Pause: stop submitting new buffers and `Stop` source voice (discard queued?) but retain ring contents to resume without re-decode. To preserve position and avoid lost queued audio: pause = stop source voice after current played; queued buffers remain in voice; on resume `Start` continues queued buffers? XAudio2 Stop drains? `Stop(0,0)` stops immediately but queued buffers remain? `FlushSourceBuffers` clears. Verify behavior; robust alternative: pause stops submitting, waits ring/buffers drain? That shifts pause position by ~100ms and resumes decoding; acceptable? No, pause should be immediate. Design: call `Stop(0,0)` leaves pending buffers in voice queue (XAudio2 allows Start to resume queued) — verify empirically in M1 with test tone; if not, `FlushSourceBuffers` + keep PCM ring and resubmit on resume from same ring cursor (need rollback submitted data). To avoid complex rollback, keep PCM ring reader not consumed until submitted; UI pump tracks queued buffers and on pause flushes voice, resets ring read cursor back? Submitted buffers removed from ring unavailable. Use ring with reader position advanced only on buffer completion? SPSC producer/consumer then consumer commit complicates. Simpler XAudio2 behavior likely preserves queued buffers on Stop; test first. Fallback ring with per-buffer data retained in pool until consumed and re-submit copy on resume if flush. Document empirical task.
+- Device loss/change: register `IXAudio2EngineCallback` `OnCriticalError` / new `IXAudio2` device change handling. UWP positional/device events via `Windows.Media.Devices` or XAudio2 engine callback; on error mark engine state atomic, UI thread tears down & recreates XAudio2 runtime, at current computed track position triggers decoder seek/rebuild, prefill and resume if was playing. Bounded retries with backoff; after repeated failure toast "Audio device error — playback stopped"; log HRESULT. Never callback into UI/log directly.
+- Buffer underrun: log rate-limited (≤1/5 s), flag `buffering=true`, UI can show "Buffering…" chip; when ring ≥ threshold resume cleanly. No glitch fake silence loops during steady playback.
 
-```csharp
-public interface IPlaybackEngine : IDisposable
-{
-    // Playback control
-    Task LoadAsync(string filePath);
-    Task LoadAsync(Uri streamUri);
-    void Play();
-    void Pause();
-    void Stop();
-    void Seek(TimeSpan position);
+## 3. DSP Chain and Parity Constants
 
-    // Volume
-    double Volume { get; set; }
-    bool IsMuted { get; set; }
+Pipeline per decoded f32 stereo frame:
+`decoded (arbitrary SR/ch) → swresample → 48k stereo f32 → EQ bypass/gain → balance → volume/mute → PCM ring + analyzer tap (pre-volume per ARCHITECTURE; verify tui tap exactly)`.
 
-    // State
-    bool IsPlaying { get; }
-    bool IsPaused { get; }
-    TimeSpan Position { get; }
-    TimeSpan Duration { get; }
-    MediaState State { get; }
+Wait: if analyzer is pre-volume, PCM ring post-volume; analyzer sees post-EQ before volume/mute. tui analyzer may be fed in audio decode before volume. Confirm from tui source in M1 slice; requirement only stable documented behavior; choose parity.
 
-    // Events
-    event EventHandler<MediaOpenedEventArgs> MediaOpened;
-    event EventHandler MediaEnded;
-    event EventHandler<MediaFailedEventArgs> MediaFailed;
+- **Biquad peaking EQ:** verify coefficients from tui `dsp.zig` (likely RBJ peaking with Q=1.4, gain dB, A=10^(dB/40), w0=2πf/fs, direct form I/II transposed, normalized). 10 bands frequencies (from tui; requirement stated 60,170,310,600,1K,3K,6K,12K,14K,16K — verify exact tui array before tests, e.g. 12K vs 12k; lock tests to source). Bands ±12 dB; preamp linear `10^(preampDb/20)`; bypass if `!eq_enabled`. Coefficients recompute only on parameter change at block/frame boundary; do not recompute per sample. Float state reset on seek/track change to avoid carry-over transients; bypass→enabled reset or smooth ramp? Reset state when enabling avoids stale delay state pops.
+- **Presets (10):** exact tui values for Flat, Winamp Rock, Bass Boost, Techno / FM, Chiptune, Club, Classical, Jazz, Vocal, Full Bass & Treble. Port table to C++ with numeric tests. Applying preset sets preamp+10 bands; UI preset cycles; manual band edit marks custom (whether tui's `eq_preset` updates; verify).
+- **Balance:** tui likely linear/constant-power pan; verify formula. Range −100..+100, center 0; apply gains L/R. Use same exact formula from tui (test endpoints).
+- **Volume:** convert 0–100 to amplitude per tui curve (linear 0..1? verify; Winamp uses log-ish). Port exact function; muted outputs silence (ramped ~5 ms to avoid click, then skip ramp). Volume/balance updates ramped 5–10 ms to prevent clicks; tests allow tolerance.
+- **Analyzer:** port tui FFT: ring buffer 4096 samples, FFT size 1024, Hann window, likely real FFT; 32 logarithmic bands over 20 Hz–20 kHz (verify formula); dB scaling/clamp, peak hold with decay (if `vu_peak_hold`), VU L/R from RMS over window (verify tui), dB scale, phase correlation smoothed. Keep all constants from tui `dsp.zig`; port loopback checks with known sine inputs in unit tests: band peak at correct frequencies, VU dB within tolerance, correlation +1 for identical L/R, −1 for inverted, 0 quadrature.
+- **Scope/tracker:** expose 512 sample L/R scope for CRT; tracker 8-channel snapshot from MIDI/tracker synth when active (M3; M1 demos can feed if ported with synth). For non-tracker files tracker fields may show inactive unless tui synthesizes? tui AdTracker view likely shows live data from synth for tracker/MIDI/demos; for normal audio maybe idle grid? Check tui `AdTracker` screen code in visualizer port slice; preserve.
+- **Waterfall:** keep history ring 24 rows of 32 band magnitudes (verify tui rows/peak layout), scroll one row per analysis hop; render as cells/bars in vector style.
 
-    // Analysis (optional)
-    IObservable<AudioData> AudioDataStream { get; }
-}
-```
+## 4. Native Engines (Tracker/MIDI/Demos)
 
-## NativePlaybackEngine (Phase 1)
+- **Demos:** port tui `synth.zig` built-in RAD/OPL2 tracks (12) as pure C++ sequencer/synth producing 48k stereo PCM. Exact test: play each for ≥15 s, no errors, distinguishable output, no clipping beyond source; unit tests for note frequency/envelope basics. Schedule M1; if port risk blocks M1, keep only stubs? Requirement FR-10 P1; M1 scope includes demos. Break into early slice; by M1 exit demos must play.
+- **MIDI + six engines:** port tui MIDI parser (SMF type 0/1, tempo map, controller support 7,10,11,64, pitch bend, program change, note on/off, running status, format checks) and synth engines (OPL3, OPL2, Genesis YM2612, NES 8-bit, MT-32, SC-55 approximations). Pure C++ under `Audio/Synth`, no OS MIDI devices. M3. Compare spectral/behavior sanity per engine, no crosstalk. External synth spawning dropped on UWP.
+- **Tracker/console/retro formats:** tui relies on external CLIs (openmpt123, vgmstream-cli, zxtune123, etc.) or FFmpeg; not valid on Xbox. M3 evaluates native C/C++ libraries compiled for UWP x64 (e.g. libopenmpt, game-music-emu, vgmstream, ZXTune core; licensing compatible GPL/LGPL/BSD check per library). Decision gate per library in M3: build for UWP (check Win32 API calls unsupported in AppContainer), license OK, size acceptable, unit/decode fixture passes; otherwise format marked unsupported in registry UI with visible error. See FORMATS/STREAMING.
 
-Uses `Windows.Media.Playback.MediaPlayer`.
+## 5. Build and Test Notes
 
-### Supported Formats
-
-| Format | Codec | Support |
-|--------|-------|---------|
-| MP3 | MPEG Layer 3 | ✅ Full |
-| FLAC | FLAC | ✅ Full |
-| WAV | PCM | ✅ Full |
-| AAC | AAC-LC, HE-AAC | ✅ Full |
-| OGG | Vorbis | ⚠️ Limited (codec dependent) |
-| WMA | Windows Media Audio | ✅ Full |
-| MP4 | H.264/AAC | ✅ Video |
-| MKV | Various | ⚠️ Limited |
-| AVI | Various | ⚠️ Limited |
-
-### Loading Flow
-
-```
-1. Validate file path
-2. Try StorageFile.GetFileFromPathAsync()
-3. If fails (Xbox USB E_ACCESSDENIED):
-   a. Try StorageFolder.GetFolderFromPathAsync()
-   b. Fallback: FileStream → MediaSource.CreateFromStream()
-4. Create MediaSource from file/stream
-5. Set as MediaPlayer.Source
-6. Subscribe to MediaOpened/MediaEnded/MediaFailed
-```
-
-### Xbox USB Drive Handling
-
-On Xbox, USB drives may fail with `E_ACCESSDENIED` when using `StorageFile` APIs. Fallback path:
-
-```csharp
-var stream = new FileStream(path, FileMode.Open, FileAccess.Read);
-var mediaStream = stream.AsRandomAccessStream();
-var mediaSource = MediaSource.CreateFromStream(mediaStream, "audio/mpeg");
-```
-
-## FFmpegPlaybackEngine (Phase 2)
-
-Uses FFmpeg via FFmpegAutoGen bindings.
-
-### When to Use
-
-- Formats not supported by MediaFoundation
-- Advanced seeking
-- Custom audio processing
-- DRM-free content requiring specific codecs
-
-### Dependencies
-
-- `FFmpeg.AutoGen` NuGet package
-- FFmpeg binaries compiled for UWP/x64
-
-## DLNAPlaybackEngine (Phase 2)
-
-Streams from DLNA/UPnP media servers.
-
-### Flow
-
-```
-1. Discover DLNA servers on network
-2. Browse server's media library
-3. Get streaming URL for selected track
-4. Create MediaSource from HTTP URI
-5. Play via MediaPlayer
-```
-
-## PlaybackManager
-
-Orchestrates playback across engines and playlist.
-
-### Responsibilities
-
-- Current track management
-- Queue/playlist integration
-- Shuffle and repeat modes
-- Volume normalization
-- Error recovery
-
-### Shuffle Algorithm
-
-Fisher-Yates shuffle on playlist indices:
-
-```csharp
-for (int i = shuffleIndices.Length - 1; i > 0; i--)
-{
-    int j = random.Next(i + 1);
-    (shuffleIndices[i], shuffleIndices[j]) = (shuffleIndices[j], shuffleIndices[i]);
-}
-```
-
-### Repeat Modes
-
-| Mode | Behavior |
-|------|----------|
-| None | Stop at end of playlist |
-| One | Repeat current track |
-| All | Loop to beginning of playlist |
-
-## Audio Analysis
-
-Real-time FFT analysis for visualizers.
-
-### Pipeline
-
-```
-AudioGraph
-├── AudioDeviceOutputNode → speakers
-├── AudioFrameOutputNode → FFT analysis
-└── Input node (file or stream)
-```
-
-### FFT Configuration
-
-| Parameter | Value |
-|-----------|-------|
-| Sample size | 2048 samples |
-| Window function | Hamming |
-| Frequency bands | 26 (logarithmic, 40Hz–20kHz) |
-| Beat detection | Energy threshold 1.5x moving average |
-
-## Background Audio
-
-X-Amp continues playing when minimized or screen is off.
-
-### Implementation
-
-- Handle `EnteredBackground` event
-- Reduce memory usage (unload UI)
-- Keep `MediaPlayer` alive
-- Handle `LeavingBackground` to restore UI
-
-## System Media Transport Controls
-
-Integration with Xbox system media controls:
-
-```csharp
-var smtc = MediaPlayer.SystemMediaTransportControls;
-smtc.IsPlayEnabled = true;
-smtc.IsPauseEnabled = true;
-smtc.IsNextEnabled = true;
-smtc.IsPreviousEnabled = true;
-```
-
-Displays album art and track info in Xbox guide.
+- FFmpeg imports from NuGet package; MSBuild properties for UWP C++ (`VC++ Directories` or package refs) + DLL copy into AppX; ensure DLL loader can find app-local DLLs in UWP packaging.
+- Unit tests for DSP/analyzer compile platform-neutral C++ without FFmpeg. Integration debug command? No CLI args in UWP; log/UI actions trigger tests manually. Test harness project referenced in BUILD.md.
+- Latency/jitter logs: underrun count, output init format, periodic? M1 debug log summaries; no audio callback logs.
+- Empirical verification items: XAudio2 stop/start queued-buffer behavior; SamplesPlayed semantics; explicit mastering format; UWP FFmpeg DLL load; custom AVIO if needed. Each must be checked and documented in milestone notes rather than assumed.

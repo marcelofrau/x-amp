@@ -1,207 +1,52 @@
-# Architecture Decision Records — X-Amp
-
-## ADR-001: UWP, not WinUI 3 or WinAppSDK
-
-**Status:** Accepted
-
-**Context:**
-X-Amp needs to run on Xbox Series S/X in Developer Mode. Xbox dev mode requires UWP apps deployed via Device Portal.
-
-**Decision:**
-Use UWP (Universal Windows Platform) with C# and XAML.
-
-**Consequences:**
-- ✅ Xbox dev mode deployment works
-- ✅ Mature ecosystem, well-documented
-- ✅ Native gamepad focus support
-- ❌ Legacy platform, no new features from Microsoft
-- ❌ Some modern .NET features unavailable
-
----
-
-## ADR-002: XAML with custom styles, not Win2D/D2D for UI
-
-**Status:** Accepted
-
-**Context:**
-The UI needs to work with gamepad focus navigation on TV (10-foot UI).
-
-**Decision:**
-Use XAML for all UI with custom ControlTemplate/Style. Use Win2D only for visualizer rendering.
-
-**Consequences:**
-- ✅ Native XYFocus navigation works
-- ✅ Accessible, screen reader support
-- ✅ Easy to theme and restyle
-- ❌ Not pixel-perfect rendering for UI
-- ❌ Limited animation capabilities vs raw DirectX
-
----
-
-## ADR-003: Win2D for 2D visualizers
-
-**Status:** Accepted
-
-**Context:**
-Audio visualizers need high-performance 2D rendering with shader support.
-
-**Decision:**
-Use Win2D (`CanvasAnimatedControl`) for all 2D visualizer rendering.
-
-**Consequences:**
-- ✅ Mature, battle-tested (used in x-files)
-- ✅ HLSL shader support
-- ✅ Good performance on Xbox
-- ❌ Additional dependency
-- ❌ 2D only; need separate solution for 3D
-
----
-
-## ADR-004: Vortice for future 3D visualizers
-
-**Status:** Accepted
-
-**Context:**
-3D visualizers (Milkdrop-style) need DirectX access. SharpDX is deprecated.
-
-**Decision:**
-Include Vortice.Direct3D11 as a dependency for future 3D visualizer support.
-
-**Consequences:**
-- ✅ Modern, maintained DirectX wrapper
-- ✅ .NET Standard 2.0 compatible
-- ✅ Can interop with Win2D
-- ❌ Adds dependency size
-- ❌ UWP compatibility not fully validated yet
-
----
-
-## ADR-005: Pluggable playback architecture
-
-**Status:** Accepted
-
-**Context:**
-Different media sources (local, FFmpeg, DLNA) need different playback backends.
-
-**Decision:**
-Define `IPlaybackEngine` interface. Implement multiple engines. `PlaybackManager` orchestrates.
-
-**Consequences:**
-- ✅ Easy to add new playback sources
-- ✅ Can swap implementations without changing UI
-- ✅ Testable (mock engine)
-- ❌ Extra abstraction layer
-- ❌ Need to keep interfaces stable
-
----
-
-## ADR-006: Overlay UI for TV
-
-**Status:** Accepted
-
-**Context:**
-Winamp's compact windowed UI doesn't work on TV. Need dense information but readable at 10 feet.
-
-**Decision:**
-Use overlay UI: main view is Now Playing, navigation is slide-in panel from left.
-
-**Consequences:**
-- ✅ Maintains compact feel
-- ✅ More screen real estate for visualizers
-- ✅ Familiar console UX pattern
-- ❌ Different from Winamp's windowed metaphor
-- ❌ More complex navigation state
-
----
-
-## ADR-007: SQLite for playlists and metadata
-
-**Status:** Accepted
-
-**Context:**
-Playlists and metadata cache need persistent storage that's fast and queryable.
-
-**Decision:**
-Use SQLite via sqlite-net-pcl.
-
-**Consequences:**
-- ✅ Fast, reliable, well-tested
-- ✅ LINQ query support
-- ✅ Used successfully in x-files
-- ❌ Additional dependency
-- ❌ Requires schema migrations
-
----
-
-## ADR-008: Serilog for logging
-
-**Status:** Accepted
-
-**Context:**
-Need structured logging for debugging and diagnostics.
-
-**Decision:**
-Use Serilog with File and Debug sinks.
-
-**Consequences:**
-- ✅ Structured logging
-- ✅ Easy to configure
-- ✅ Used in x-files
-- ❌ Additional dependency
-
----
-
-## ADR-009: Gamepad polling, not events
-
-**Status:** Accepted
-
-**Context:**
-Gamepad input needs edge detection, repeat logic, and analog stick processing.
-
-**Decision:**
-Poll `Gamepad.GetCurrentReading()` at 30fps via DispatcherTimer. Process edge detection in software.
-
-**Consequences:**
-- ✅ Consistent input timing
-- ✅ Full control over edge detection and repeat
-- ✅ Works for all button combinations
-- ❌ Uses UI thread time (33ms intervals)
-- ❌ More code than event-based approach
-
----
-
-## ADR-010: GPL-3.0 license
-
-**Status:** Accepted
-
-**Context:**
-Project uses open source components (Win2D, Vortice, Serilog) with permissive licenses.
-
-**Decision:**
-Use GPL-3.0 license.
-
-**Consequences:**
-- ✅ Compatible with all dependencies
-- ✅ Open source, community can contribute
-- ✅ Same as x-files
-- ❌ Cannot be used in proprietary projects
-- ❌ Some users may avoid GPL projects
-
----
-
-## ADR-011: Copy code from x-files, not shared library
-
-**Status:** Accepted
-
-**Context:**
-x-files has reusable code (gamepad input, visualizers, audio analysis). X-Amp needs similar code.
-
-**Decision:**
-Copy relevant code from x-files into X-Amp. Do not create a shared library.
-
-**Consequences:**
-- ✅ Simpler project structure
-- ✅ Each project can evolve independently
-- ✅ No dependency management between projects
-- ❌ Code duplication
-- ❌ Bug fixes need to be applied to both projects
+# Decisions (ADR Summary) — X-Amp v2
+
+Statuses: Accepted (applies to plan), Tentative (verify in milestone task before relying), Deferred (M4+ research).
+
+## Accepted
+
+| ID | Decision | Rationale / alternatives rejected |
+|---|---|---|
+| D-01 | Rewrite as native C++20 UWP x64 app, removing C#/XAML scaffold, Win2D, Vortice, Serilog, SQLite | Existing x-amp is only a 5-file scaffold with no implementation; UWP required for Xbox dev mode; C++ delivers FFmpeg/XAudio2/D3D12 and ImGui with small footprint. WinUI 3 rejected (Xbox UWP constraint). |
+| D-02 | Use ImGui over Direct3D 12 for all UI; custom vector DrawList widgets; no XAML screens | Immediate-mode controller focus and rapid dense deck UI; proven in UWP sibling sample; avoids Win2D/Vortice. |
+| D-03 | `tui-amp` is the functional/behavioral parity reference (commit `69475d3`), documented feature inventory over README marketing | tui has working implementation; README may overstate; port what exists and validate against source. |
+| D-04 | Raw FFmpeg libraries from `FFmpegInteropX.UWP.FFmpeg` 8.1.2 NuGet; no managed FFmpegInteropX API; no custom FFmpeg build initially | Fastest proven path to broad codecs in UWP with prebuilt x64 DLLs; license needs notices (LGPL package). If package missing needed decoders, evaluate M3 custom build separately. |
+| D-05 | XAudio2 output, 48 kHz float stereo pipeline, fixed 10 ms buffers, SPSC PCM ring, callback allocation/lock-free | OS-native low-latency output; proven Xbox UWP; deterministic DSP platform. WASAPI rejected (UWP/api overhead), AudioGraph kept only as emergency fallback not planned. |
+| D-06 | Own port of tui DSP: 10-band peaking biquads, presets, balance/volume, analyzer | Parity and testability; FFmpeg filtergraph adds dependency and diverges from tui values. |
+| D-07 | Do not spawn external decoder processes (openmpt123, vgmstream-cli, ffplay, etc.); use in-process FFmpeg/native libs or mark format unsupported | UWP AppContainer/Xbox prohibits process launch pattern; parity of format list is not allowed to become broken silent behavior. |
+| D-08 | UI text in English, matching tui; docs/planning in English for shared project record; chat Portuguese per user | User expects English product UI; parity labels; docs keep project durable across sessions. |
+| D-09 | Fixed controller mapping for v2 (GAMEPAD.md); no remapping UI | Remapping adds scope and persistence; standard Xbox button names; revisit later only if demand. |
+| D-10 | UWP broadFileSystemAccess (`runFullTrust` app) for local media drives; Win32 FromApp APIs first, WinRT storage fallback if blocked | Proven with sibling x-files; Xbox USB storage needs drive enumeration; full-trust UWP allowed in dev mode. |
+| D-11 | State stored in UWP LocalFolder: `config.ini`, `playlist.m3u8`, `logs/xamp.log`; atomic writes, 10 s autosave, suspend flush | Explicit app data; mirrors tui file formats for PC portability; UWP sandbox prevents tui desktop path. |
+| D-12 | Six tui themes ported as token tables; no custom skin system in v2 | Parity and consistency; skin engine legacy backlog M4+. |
+| D-13 | Four tui visualizers ported; old Win2D/Milkdrop/Vortice visualizers deferred M4 | Avoid huge scope; prioritize complete parity first. |
+| D-14 | Milestones M0–M3 form v2 scope; M4 backlog separate entitlements | Honest tracking, incremental verification on hardware. |
+| D-15 | Keep GPL-3.0; track third-party license notices as build deliverable | tui/x-amp license lineage and FFmpeg/Lato/ImGui requirements. |
+| D-16 | Use one installed MSVC v143/VS2022 + SDK 26100 with direct MSBuild scripts and no vcpkg | Avoid new infra; package prebuilt FFmpeg/ImGui vendored source; simpler reproducible build. |
+
+## Tentative (must confirm empirically or in source-read tasks)
+
+| ID | Decision under verification | When / test |
+|---|---|---|
+| T-01 | XAudio2 behavior for Stop on pause and queued buffers; SamplesPlayed position formula | M1 audio spike; may require buffer retention/resubmit design; adjust PLAYBACK and tests |
+| T-02 | FFmpeg DLLs/import libs usable directly in C++ UWP; direct file open allowed under broad FS | M1 first spike; fallback custom AVIO and headers/import lib generation |
+| T-03 | Explicit 48 kHz stereo float mastering format accepted on Xbox; else convert final output to device format | M1 log actual format; DSP/analyzer remains 48k |
+| T-04 | UWP CoreWindow D3D12 swap chain pattern from sibling sample works on both PC and Xbox; triple/double buffer | M0 skeleton; document exact method |
+| T-05 | Whether tui's analyzer taps pre-volume or post-volume, EQ before/after analyzer | Read `audio.zig`/`dsp.zig` during M1; update PLAYBACK if different |
+| T-06 | Exact tui keyboard key pair "Z / B Prev/Next" and browser Enter folder/file semantics; repeat default value, playlist dedupe, M3U8 details | M1/M2 source-read slices; update docs before claiming parity |
+| T-07 | UWP/Xbox Gamepad delivers Menu/View glyph events consistently | M0/M1 hardware test; if reserved, adjust mapping note |
+| T-08 | Native tracker/console decoder libraries compile and work in UWP x64 without unsupported APIs | M3 per-library spike gates before registry availability |
+
+## Deferred (M4+)
+
+- Video playback/subtitles; album art/library database; streaming/DLNA; richer Milkdrop-style visualizers; custom skins; metadata enrichment; remappable controls; localization; background audio/media controls; import of tui desktop config. See FEATURES/STREAMING.
+
+## Rejected / Removed (do not reintroduce without ADR)
+
+| ID | Rejected | Why |
+|---|---|---|
+| R-01 | Keeping or extending C#/WinUI/XAML stack | Scaffold only; UWP console constraint and native stack selected |
+| R-02 | Nerd Font / terminal-cell rendering on console | Requires font install/assets and TV legibility; vector UI replaces |
+| R-03 | SQLite/Serilog/Boost/vcpkg for v2 | Unneeded weight; existing config/playlist/log formats suffice |
+| R-04 | Win2D/Vortice for parity visualizers | ImGui DrawList over D3D12 sufficient; old visualizers backlog |
+| R-05 | External MIDI synth / subprocess decoders | Not available/allowed on Xbox UWP; deterministic in-process engines only |
+| R-06 | Auto-downloading FFmpeg at build time from internet | Use pinned NuGet package with restore; reproducible offline once restored |

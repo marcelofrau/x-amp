@@ -1,48 +1,50 @@
+[CmdletBinding()]
 param(
-    [ValidateSet("Debug", "Release")]
-    [string]$Configuration = "Release",
-    
-    [ValidateSet("x64", "x86", "ARM")]
-    [string]$Platform = "x64"
+    [ValidateSet('Debug', 'Release')]
+    [string]$Configuration = 'Release',
+
+    [ValidateSet('x64')]
+    [string]$Platform = 'x64'
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'common.ps1')
+Initialize-XAmpToolchain
+Initialize-XAmpSolution
 
-Write-Host "Packaging X-Amp ($Configuration|$Platform)..." -ForegroundColor Cyan
-
-# Ensure build exists
-$buildPath = "X-Amp\bin\$Platform\$Configuration"
-if (-not (Test-Path $buildPath)) {
-    Write-Host "Build not found. Running build first..."
-    & ".\scripts\build.ps1" -Configuration $Configuration -Platform $Platform
+[xml]$manifest = Get-Content -Raw (Join-Path $repoRoot 'X-Amp\Package.appxmanifest')
+$publisher = $manifest.Package.Identity.Publisher
+$version = $manifest.Package.Identity.Version
+$certificate = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
+    Where-Object { $_.Subject -eq $publisher -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) } |
+    Sort-Object NotAfter -Descending | Select-Object -First 1
+if (-not $certificate) {
+    $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject $publisher `
+        -FriendlyName 'X-Amp local development signing' -CertStoreLocation 'Cert:\CurrentUser\My'
 }
 
-# Find MSAppDeploy
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$msbuildPath = & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+$output = Join-Path $repoRoot "AppPackages\$Configuration"
+$outputProperty = $output.Replace('\', '/') + '/'
+Write-Host "Packaging X-Amp ($Configuration|$Platform)..."
+& cmake --build $appBuild --config $Configuration --target X-Amp -- /m `
+    "/p:AppxPackageDir=$outputProperty" /p:GenerateAppxPackageOnBuild=true `
+    /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxBundle=Never `
+    /p:AppxPackageSigningEnabled=true "/p:PackageCertificateThumbprint=$($certificate.Thumbprint)"
+if ($LASTEXITCODE -ne 0) { throw "UWP packaging failed ($LASTEXITCODE)." }
 
-if (-not $msbuildPath) {
-    Write-Error "MSBuild not found."
-    exit 1
+$suffix = if ($Configuration -eq 'Debug') { '_Debug' } else { '' }
+$name = "X-Amp_${version}_${Platform}${suffix}"
+$package = Get-Item -LiteralPath (Join-Path $output "${name}_Test\$name.msix")
+$dependencyDir = Join-Path $package.DirectoryName 'Dependencies'
+$x64Dependencies = Join-Path $dependencyDir $Platform
+if (-not (Get-ChildItem -LiteralPath $x64Dependencies -Filter '*.appx' -File -ErrorAction SilentlyContinue)) {
+    throw "No $Platform framework packages found in $x64Dependencies."
 }
 
-# Create package
-& $msbuildPath "X-Amp\X-Amp.csproj" /p:Configuration=$Configuration /p:Platform=$Platform /p:GenerateAppxPackageOnBuild=true /p:AppxBundle=Never /p:AppxPackageDir="..\AppPackages\" /v:minimal
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "Packaging failed!"
-    exit $LASTEXITCODE
-}
-
-# Create zip
-$appxPackages = Get-ChildItem -Path "AppPackages" -Filter "*.appx" -ErrorAction SilentlyContinue
-if ($appxPackages) {
-    foreach ($appx in $appxPackages) {
-        $zipPath = "$($appx.FullName).zip"
-        Compress-Archive -Path $appx.FullName -DestinationPath $zipPath -Force
-        Write-Host "Created: $zipPath" -ForegroundColor Green
-    }
-}
-
-Write-Host "Packaging complete!" -ForegroundColor Green
-Write-Host "Artifacts in: AppPackages\" -ForegroundColor Cyan
+$publicCert = Join-Path $package.DirectoryName "$name.cer"
+Export-Certificate -Cert $certificate -FilePath $publicCert -Force | Out-Null
+$zip = Join-Path $repoRoot "AppPackages\$name.zip"
+# Keep Dependencies/x64 intact for installs from an extracted archive.
+Compress-Archive -LiteralPath $package.FullName, $publicCert, $dependencyDir -DestinationPath $zip -Force
+Write-Host "Package: $($package.FullName)"
+Write-Host "Archive: $zip"

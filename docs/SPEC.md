@@ -1,167 +1,105 @@
-# Specification — X-Amp
+# Product Specification — X-Amp v2
 
-## Overview
+**Status:** planning baseline. No application code from this plan is implemented yet.
 
-X-Amp is a gamepad-first media player for Xbox (UWP) that combines the nostalgic aesthetics of Winamp and AIMP with modern features like audio visualizers and streaming metadata enrichment.
+## 1. Product Statement
 
-## Goals
+X-Amp is a gamepad-first media player for the Xbox (Developer Mode, UWP) and Windows 10/11, inspired by Winamp 2.x and AdTracker II. It revives the X-Amp project using the working feature set of sibling project `tui-amp` as the functional reference and a native C++20 UWP application as the delivery vehicle.
 
-1. **Gamepad-first** — Primary input is Xbox controller; mouse/keyboard optional
-2. **TV-optimized** — 10-foot UI readable from couch distance
-3. **Winamp-inspired** — Compact, dense UI with nostalgic visual language
-4. **Extensible** — Pluggable playback, visualizers, metadata sources
-5. **Xbox-native** — Runs in dev mode on Xbox Series S/X
+The target experience is a dense, responsive, ten-foot "Winamp rack": instantly recognizable LCD/tracker visual language, full transport control from an Xbox controller, real DSP equalization, reactive visualizers, local file browser, persistent Winamp-style session resume, and rich format support. No required desktop tooling, terminal, Nerd Font, or companion app on the console.
 
-## Non-Goals (MVP)
+## 2. Reference Baseline
 
-- ❌ Mouse/keyboard primary input
-- ❌ Spotify/Deezer streaming playback (metadata only)
-- ❌ Multi-user support
-- ❌ Network file sharing (SMB/UNC)
+| Source | Commit | Role |
+|---|---|---|
+| `H:\Workspace\tui-amp` | `69475d3` | Feature and behavior reference; complete Zig player |
+| `H:\Workspace\x-amp` (before plan) | `a3016dd` | Scaffold/docs only; replaced |
+| `F:\workspace\x-files-uwp` | Working sibling | UWP manifest/file-access/package patterns |
+| `F:\workspace\UWP-ImGui-Frontend` | Working sibling | C++20 native UWP CoreApplication/IFrameWorkView, D3D12+ImGui, WGI gamepad sample |
 
-## User Stories
+`tui-amp` is a real implemented player. `x-amp` at baseline is a five-file C# UWP scaffold with no media implementation. The port targets behavioral parity with `tui-amp` first; legacy x-amp ideas are deferred and classified individually in [FEATURES.md](FEATURES.md).
 
-### Music Playback
-- **US-01:** As a user, I can play audio files from local storage
-- **US-02:** As a user, I can pause, resume, and stop playback
-- **US-03:** As a user, I can seek within a track
-- **US-04:** As a user, I can adjust volume with right stick
-- **US-05:** As a user, I can see current track info (title, artist, album, art)
+## 3. Goals (v2 / M0–M3)
 
-### Playlists
-- **US-10:** As a user, I can create playlists
-- **US-11:** As a user, I can add tracks to playlists
-- **US-12:** As a user, I can reorder tracks in playlists
-- **US-13:** As a user, I can save and load playlists
-- **US-14:** As a user, I can shuffle and repeat playlists
+1. **Console-native playback:** launch, browse, and play local music entirely with an Xbox controller.
+2. **`tui-amp` parity:** deck, transport, seek, volume/balance/mute, browser, playlist, shuffle/repeat, equalizer, analyzer/VU, four visualizer modes, six themes, settings/resume, demos, MIDI synth engines, subsongs, format registry.
+3. **Proven UWP stack:** C++20 native UWP (no XAML/C#), Direct3D 12 + ImGui, Windows.Gaming.Input, FFmpeg raw libraries, XAudio2.
+4. **Resilient 10-foot UX:** readable at 1080p/4K, safe-area aware, no terminal font requirement, all state visible through controller hints, errors surfaced visibly and logged.
+5. **Maintainable plan:** detailed docs, acceptance tests, and traceability so work survives across sessions.
 
-### Visualizers
-- **US-20:** As a user, I can view audio-reactive visualizations
-- **US-21:** As a user, I can cycle through visualization modes
-- **US-22:** As a user, I can view visualizations fullscreen
-- **US-23:** As a user, I can see Milkdrop-style post-processing effects
+## 4. Non-Goals for v2 (M0–M3)
 
-### Equalizer
-- **US-30:** As a user, I can adjust equalizer bands
-- **US-31:** As a user, I can select from preset EQ configurations
-- **US-32:** As a user, I can save custom EQ presets
+- No WinUI 3/WinAppSDK migration; UWP is required for Xbox Developer Mode deployment.
+- No video playback, subtitle UI, album-art scraping, streaming services, or DLNA in parity scope.
+- No subprocess decoders, external binaries, or Windows-only CLI tools on Xbox.
+- No online metadata accounts, cloud sync, multi-user profiles, or C# code layer.
+- No custom skin editor, plugin SDK, localization infrastructure, or touch-first layout in v2.
+- No commitment that all 213 registry extensions decode in M1/M2; decoder support is tiered and tracked in [FORMATS.md](FORMATS.md).
 
-### Video
-- **US-40:** As a user, I can play video files
-- **US-41:** As a user, I can see video with transport controls
-- **US-42:** As a user, I can select audio/subtitle tracks
+## 5. Users and Context
 
-### File Browser
-- **US-50:** As a user, I can browse local storage
-- **US-51:** As a user, I can navigate folders with gamepad
-- **US-52:** As a user, I can select files to play
+**Primary:** person on a couch using an Xbox controller on a TV, playing local music from internal storage or USB drive.
+**Secondary:** desktop user on Windows 10/11 using same package with gamepad, keyboard, or mouse.
 
-### Metadata
-- **US-60:** As a user, I can see album art for tracks
-- **US-61:** As a user, I can see track metadata (title, artist, album)
-- **US-62:** As a user, I can search for tracks
+Success is observed through real hardware playback with real files in multiple formats, not only compilation. The user validates visual/polish details on target hardware and reports exact flows; these are treated as first-class acceptance input.
 
-## Functional Requirements
+## 6. Product Principles
 
-### FR-01: Audio Playback
-- Support formats: MP3, FLAC, WAV, AAC, OGG, WMA
-- Background audio continues when app is minimized
-- System Media Transport Controls integration
-- Queue management (add/remove/reorder)
+- **Controller completeness:** every feature is reachable without keyboard or mouse. Button map is context-sensitive but regular; hints update for the active screen.
+- **Reference fidelity, platform adaptation:** preserve tui-amp algorithms, constants, labels, themes, presets and behavior; replace terminal cells and glyph fonts with scalable vector/ImGui drawing, not a literal text-cell port.
+- **One obvious state:** current track, transport, time, format info, volume, panel focus and errors are always inspectable on the deck.
+- **Persistent where expected:** Winamp-style resume restores playlist/track/position per settings; suspend flushes state.
+- **Fail visibly:** unsupported files, missing USB, decode failures, audio device problems, and skipped playlist entries produce visible toasts/logs; no infinite silent loading.
 
-### FR-02: Video Playback
-- Support formats: MP4, MKV, AVI, MOV, WMV
-- Fullscreen and inline modes
-- Audio track selection
-- Subtitle support (SRT, ASS)
+## 7. Scope by Milestone
 
-### FR-03: Playlists
-- SQLite-backed persistence
-- Import/Export M3U, M3U8, PLS
-- Maximum 10,000 tracks per playlist
-- Shuffle algorithm: Fisher-Yates
+| Milestone | User-visible outcome | Detailed checklist |
+|---|---|---|
+| M0 | Native UWP x64 app boots on PC/Xbox with ImGui/D3D12, pad input visible, logs and packaging working | [MILESTONES.md](MILESTONES.md), `plans/M0.md` |
+| M1 | Real local tracks decode and play with deck/CD/transport/volume/seek, playlist, browser, config/resume, EQ, analyzer/VU, 4 visualizers, 6 themes, 12 demos | `plans/M1.md` (split slices) |
+| M2 | Preferences and About/Help complete, full controller UX polish, responsive 10-foot pass, suspend/resume, session restore, release packaging | `plans/M2.md` |
+| M3 | MIDI files with six synth engines; tracker/console/retro decoder expansion via native libraries; subsong navigation | `plans/M3.md` |
+| M4+ | Backlog extensions: Milkdrop-style visualizer effects, video, artwork/metadata, DLNA/streaming, custom skins | `plans/M4.md` |
 
-### FR-04: Equalizer
-- 10-band graphic equalizer (31Hz to 16kHz)
-- Presets: Flat, Rock, Pop, Jazz, Classical, Dance, Bass Boost, Treble Boost
-- Real-time audio processing via AudioGraph
+`tui-amp` parity is delivered across M1–M3; M0 only proves the platform and build pipeline.
 
-### FR-05: Visualizers
-- Minimum 20 visualization modes
-- 60fps rendering target
-- Milkdrop-style post-processing (bloom, vignette, feedback trails)
-- Beat-reactive parameter modulation
+## 8. Acceptance Gates
 
-### FR-06: Gamepad Input
-- Full Xbox controller support
-- D-pad navigation with repeat
-- Analog stick navigation (0.5 deadzone)
-- Shoulder button seek (5s increments)
-- All actions accessible without keyboard
+A milestone is not done until all of these hold for its scope:
 
-### FR-07: File Browser
-- Browse local storage and USB drives
-- Navigate folders with D-pad
-- Preview metadata inline
-- Filter by media type
+1. MSBuild x64 Release succeeds from clean tree; `X-Amp.Tests.exe` passes on Windows CI/local.
+2. App packages and deploys to Xbox Developer Mode; launches on real console.
+3. Every completed flow is operable with controller only, with visible focus and contextual button hints.
+4. Audio output is clean at 48 kHz stereo; no crackle on track change/seek/EQ edits; output device loss recovers.
+5. No crash on malformed/unsupported file: error is visible, logged, and next/stop behavior is deterministic.
+6. 1080p and 720p layouts readable; no clipped interactive control; 4K stays proportional.
+7. Suspend/resume and relaunch preserve configured session/playlist/state.
+8. User feedback items are tracked to done or explicitly deferred with a reason.
 
-### FR-08: Metadata
-- Read ID3 tags (title, artist, album, year, track number)
-- Fetch album art from cache or network
-- Filename-based metadata guessing
-- SQLite cache for network metadata
+## 9. Assumptions and Constraints
 
-## Non-Functional Requirements
+- Development host has Visual Studio 2022 with C++ UWP/v143 tools and Windows SDK 26100 (verified locally); existing scripts can target VS2022 MSBuild explicitly.
+- Xbox runs in Developer Mode; package manifest declares `broadFileSystemAccess`, `removableStorage`, `runFullTrust`, `expandedResources`; network capabilities are included for future M4 only where needed.
+- FFmpeg package may be LGPL; app remains GPL-3.0. Dynamic linking and third-party notice/source references are kept compliant.
+- `tui-amp` algorithms can be ported under GPL-compatible terms; tui-amp source is the behavioral oracle where docs and implementation disagree.
+- Hardware limits (Xbox USB paths, codec restrictions, third-party library UWP compatibility) must be proven by empirical tasks in the milestone plans, not assumed from desktop builds.
 
-### NFR-01: Performance
-- App launch: < 3 seconds
-- Audio playback start: < 500ms
-- Visualizer FPS: 60fps (2D), 30fps (3D)
-- Memory usage: < 500MB typical
+## 10. Document Map
 
-### NFR-02: Compatibility
-- Windows 10 build 17763+ (min)
-- Windows 10 build 19041+ (target)
-- Xbox Series S/X (dev mode)
-- x64 architecture only
-
-### NFR-03: Accessibility
-- High contrast theme option
-- Minimum 16pt text size
-- Screen reader support (basic)
-- Color-blind friendly palette
-
-### NFR-04: Reliability
-- No crashes on malformed media files
-- Graceful handling of missing codecs
-- Auto-recovery from playback errors
-- Log rotation (5 files, daily)
-
-## MVP Scope (Phase 1)
-
-| Feature | Included | Priority |
-|---------|----------|----------|
-| Audio playback (local) | ✅ | P0 |
-| Transport controls | ✅ | P0 |
-| Gamepad navigation | ✅ | P0 |
-| Now Playing UI | ✅ | P0 |
-| Playlist (basic) | ✅ | P0 |
-| File browser (basic) | ✅ | P1 |
-| Visualizers (23 from x-files) | ✅ | P1 |
-| Metadata (ID3 tags) | ✅ | P1 |
-| Equalizer | ❌ | Phase 2 |
-| Video playback | ❌ | Phase 2 |
-| DLNA streaming | ❌ | Phase 2 |
-| Metadata enrichment | ❌ | Phase 2 |
-| 3D visualizers | ❌ | Phase 3 |
-
-## Done Criteria
-
-A feature is "done" when:
-1. Code compiles and runs on Xbox (dev mode)
-2. Gamepad input works for all interactions
-3. No crashes on normal usage
-4. Performance meets NFR targets
-5. Documentation updated
-6. Code reviewed
-7. CI passes
+| Document | Contents |
+|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Modules, threads, render/audio pipelines, dependencies, failure handling |
+| [REQUIREMENTS.md](REQUIREMENTS.md) | Testable FR/NFR with priority and acceptance |
+| [FEATURES.md](FEATURES.md) | Full feature inventory, tui parity, legacy backlog, statuses |
+| [FORMATS.md](FORMATS.md) | 213-extension registry, categories, decoder support tiers |
+| [PLAYBACK.md](PLAYBACK.md) | FFmpeg/XAudio2/DSP implementation design |
+| [VISUALIZERS.md](VISUALIZERS.md) | Four parity visualizers + deferred legacy visualizers |
+| [UI-DESIGN.md](UI-DESIGN.md) | Screen layout, six themes, tokens, 10-foot rules |
+| [GAMEPAD.md](GAMEPAD.md) | Controller map, focus, polling, edges, hotkeys parity |
+| [DATA-AND-FILES.md](DATA-AND-FILES.md) | LocalState layout, config keys, M3U8, migration |
+| [SOURCE-MAP.md](SOURCE-MAP.md) | tui-amp file → X-Amp module mapping and port rules |
+| [DECISIONS.md](DECISIONS.md) | Accepted decisions and rejected approaches |
+| [MILESTONES.md](MILESTONES.md) | Master checklist and exit gates |
+| [ROADMAP.md](ROADMAP.md) | Summary sequence and release/version map |
+| [STREAMING.md](STREAMING.md) | Deferred M4/M5 network/streaming plan |
+| [BUILD.md](BUILD.md) / [DEPLOY-XBOX.md](DEPLOY-XBOX.md) | Toolchain, scripts, packaging, console deploy |

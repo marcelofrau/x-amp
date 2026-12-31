@@ -1,254 +1,40 @@
 # Roadmap — X-Amp
 
-## Versioning
+**Baseline:** planning docs authored 2026-12-20; no native implementation yet. Reference: `tui-amp` commit `69475d3`, X-Amp base commit `a3016dd`. This roadmap is the high-level sequence; detailed checklists live in [MILESTONES.md](MILESTONES.md) and [plans/](plans/).
 
-`Major.Minor.Patch.BuildCounter` (e.g., `0.1.0.42`)
+```mermaid
+flowchart LR
+    M0["M0 Native UWP boot<br/>0.1.0 · build/render/input/log/package"] --> M1["M1 Parity core<br/>0.2.0 · playback/DSP/UI themes/browser/demos"]
+    M1 --> M2["M2 Parity finish<br/>0.3.0 · prefs/help/lifecycle/QA"]
+    M2 --> M3["M3 Format depth<br/>0.4.0 · MIDI/subsongs/native decoders"]
+    M3 --> V2["X-Amp v2<br/>verify on Xbox + PC"]
+    V2 -. optional .-> M4["M4 Backlog<br/>video/art/streaming/visualizers"]
+```
 
-| Change | Example |
-|--------|---------|
-| Feature | 0.1.0 → 0.2.0 |
-| Bugfix | 0.2.0 → 0.2.1 |
-| Breaking | 0.x → 1.0.0 |
+## Phases
 
-## Milestones
+| Phase | Version target | Focus | Primary user-visible result |
+|---|---|---|---|
+| M0 | 0.1.0 | Native C++20 x64 UWP, ImGui/D3D12 boot, controller polling debug, logs, packaging/CI/deploy | App opens on Xbox with live pad state overlay |
+| M1 | 0.2.0 | FFmpeg decode→XAudio2, DSP EQ/analyzer, deck/playlist/EQ/browser UI, 4 visualizers, 6 themes, 12 demos, config/M3U8 | Play local music controller-only with full Winamp deck look and visuals |
+| M2 | 0.3.0 | Welcome/Help/About, full Preferences, suspend/resume/device loss, PC keyboard/mouse, responsive/contrast QA, logging/notices | Complete parity feature set, stable daily-use build, release artifacts |
+| M3 | 0.4.0 | MIDI + six synth engines, native tracker/console decoders where UWP-proven, subsongs, format validation | Broad local format coverage and v2 acceptance |
+| M4 | future | Backlog epics: upgrades to visuals, art/metadata, library, video, network streaming/DLNA, skins/remap/localization | Only after v2 + user approval |
 
-### M0: Scaffold ✅
-**Status:** In Progress
-**Goal:** Project structure, documentation, CI/CD
+## Release/Version Rules
 
-- [x] Create project structure
-- [x] Create .sln and .csproj
-- [x] Create App.xaml boilerplate
-- [x] Create documentation (ARCHITECTURE, SPEC, ROADMAP, DECISIONS)
-- [x] Create CI workflow
-- [x] Create build scripts
-- [x] Create .gitignore and .editorconfig
-- [ ] Verify project builds
-- [ ] Initialize git repo
-- [ ] Create initial commit
+- `Major.Minor.Patch.BuildCounter`; auto-increment build counter on native build; tags `v*` release.
+- M0 starts 0.1.0.<counter>, M1 0.2.0, M2 0.3.0, M3 0.4.0 (numeric values updated if project convention says otherwise; do not reset counter unexpectedly).
+- A milestone is complete only through its exit gate checklist with evidence on hardware and user feedback handled.
 
----
+## Working Rhythm
 
-### M1: Core Playback
-**Status:** Pending
-**Goal:** Audio plays, transport works, gamepad navigates
+- Each slice/task executed autonomously inside approved plan scope; report progress concisely when useful.
+- User manual tests on Xbox/PC in batches; every reported item added to checklist/backlog, never silently dropped; remaining items explicit in status.
+- Source-read tasks precede ports where behavior is uncertain; empirical spikes precede risky platform assumptions.
+- Docs kept current as implementation discovers facts; wrong turns/failed approaches recorded in notes/decisions to prevent repeats.
+- For format/decoder/library work, prove build + license + Xbox runtime before promising; record unsupported formats honestly.
 
-**Deliverables:**
-- [ ] IPlaybackEngine interface
-- [ ] NativePlaybackEngine (Windows.Media.Playback)
-- [ ] PlaybackManager (queue, current track)
-- [ ] AudioAnalyzer (FFT, beat detection)
-- [ ] GamepadInputService (port from x-files)
-- [ ] INavigable interface (port from x-files)
-- [ ] Basic transport controls (play/pause/stop/next/prev)
-- [ ] Volume control (right stick)
-- [ ] Seek (shoulder buttons)
+## Immediate Next Step
 
-**Files to create:**
-- `Core/Playback/IPlaybackEngine.cs`
-- `Core/Playback/NativePlaybackEngine.cs`
-- `Core/Playback/PlaybackManager.cs`
-- `Core/Analyzer/IAudioAnalyzer.cs`
-- `Core/Analyzer/AudioAnalyzer.cs`
-- `Core/Analyzer/FftHelper.cs`
-- `Navigation/INavigable.cs`
-- `Navigation/GamepadInputService.cs`
-- `UI/Controls/TransportControls.xaml`
-
----
-
-### M2: Now Playing UI
-**Status:** Pending
-**Goal:** Winamp-like player screen with album art
-
-**Deliverables:**
-- [ ] NowPlayingPage layout (album art + info + visualizer + controls)
-- [ ] AlbumArtDisplay control
-- [ ] TrackInfoPanel control
-- [ ] SeekBar control
-- [ ] VolumeControl control
-- [ ] GamepadLegend control
-- [ ] NavigationOverlay (slide-in menu)
-- [ ] ShellNavigation (view routing)
-- [ ] AmpDark theme
-
-**Files to create:**
-- `UI/Views/NowPlayingPage.xaml`
-- `UI/Controls/AlbumArtDisplay.xaml`
-- `UI/Controls/TrackInfoPanel.xaml`
-- `UI/Controls/SeekBar.xaml`
-- `UI/Controls/VolumeControl.xaml`
-- `UI/Controls/GamepadLegend.xaml`
-- `UI/Controls/NavigationOverlay.xaml`
-- `Navigation/ShellNavigation.cs`
-- `UI/Themes/AmpDark.xaml`
-
----
-
-### M3: Playlist
-**Status:** Pending
-**Goal:** Create, edit, save, load playlists
-
-**Deliverables:**
-- [ ] IPlaylistManager interface
-- [ ] PlaylistManager implementation
-- [ ] PlaylistEntry model
-- [ ] PlaylistSerializer (JSON)
-- [ ] PlaylistPage UI
-- [ ] SQLite database setup
-- [ ] Shuffle (Fisher-Yates)
-- [ ] Repeat modes (none, one, all)
-
-**Files to create:**
-- `Core/Playlist/IPlaylistManager.cs`
-- `Core/Playlist/PlaylistManager.cs`
-- `Core/Playlist/PlaylistEntry.cs`
-- `Core/Playlist/PlaylistSerializer.cs`
-- `UI/Views/PlaylistPage.xaml`
-
----
-
-### M4: Browser
-**Status:** Pending
-**Goal:** Navigate and select files with gamepad
-
-**Deliverables:**
-- [ ] IFileBrowser interface
-- [ ] FileBrowserService implementation
-- [ ] BrowserPage UI (simplified list view)
-- [ ] Folder navigation with D-pad
-- [ ] File type filtering
-- [ ] Inline metadata preview
-
-**Files to create:**
-- `Services/IFileBrowser.cs`
-- `Services/FileBrowserService.cs`
-- `UI/Views/BrowserPage.xaml`
-
----
-
-### M5: Visualizers
-**Status:** Pending
-**Goal:** Audio-reactive visualizations fullscreen
-
-**Deliverables:**
-- [ ] IAudioVisualizer interface
-- [ ] AudioVisualizerBase class
-- [ ] AudioData model
-- [ ] VisualizerRegistry
-- [ ] PostProcessPipeline (Milkdrop effects)
-- [ ] Port 23 visualizers from x-files
-- [ ] VisualizerPage (fullscreen)
-- [ ] HLSL shaders (port from x-files)
-- [ ] View button cycles visualizers
-
-**Files to create:**
-- `Visualizers/IAudioVisualizer.cs`
-- `Visualizers/AudioVisualizerBase.cs`
-- `Visualizers/AudioData.cs`
-- `Visualizers/VisualizerRegistry.cs`
-- `Visualizers/PostProcessPipeline.cs`
-- `Visualizers/Visualizers/*.cs` (23 files)
-- `Visualizers/Shaders/*.hlsl`
-- `UI/Views/VisualizerPage.xaml`
-
----
-
-### M6: Equalizer
-**Status:** Pending
-**Goal:** Graphic EQ with presets
-
-**Deliverables:**
-- [ ] IEqualizer interface
-- [ ] AudioGraphEqualizer implementation
-- [ ] EqualizerPage UI
-- [ ] 10-band sliders
-- [ ] Preset selector (Flat, Rock, Pop, etc.)
-- [ ] Custom preset save/load
-
-**Files to create:**
-- `Core/Equalizer/IEqualizer.cs`
-- `Core/Equalizer/AudioGraphEqualizer.cs`
-- `UI/Views/EqualizerPage.xaml`
-
----
-
-### M7: Video
-**Status:** Pending
-**Goal:** Play video files with controls
-
-**Deliverables:**
-- [ ] VideoPlaybackEngine
-- [ ] VideoPlayerPage
-- [ ] Audio track selector
-- [ ] Subtitle support
-- [ ] Fullscreen toggle
-
-**Files to create:**
-- `Core/Playback/VideoPlaybackEngine.cs`
-- `UI/Views/VideoPlayerPage.xaml`
-
----
-
-### M8: Metadata Enrichment
-**Status:** Pending
-**Goal:** Fetch album art and info from streaming services
-
-**Deliverables:**
-- [ ] IMetadataProvider interface
-- [ ] SpotifyMetadataProvider
-- [ ] DeezerMetadataProvider
-- [ ] MetadataAggregator
-- [ ] CoverArtCache (SQLite)
-- [ ] Settings for API credentials
-
-**Files to create:**
-- `Core/Metadata/IMetadataProvider.cs`
-- `Core/Metadata/SpotifyMetadataProvider.cs`
-- `Core/Metadata/DeezerMetadataProvider.cs`
-- `Core/Metadata/MetadataAggregator.cs`
-- `Core/Metadata/CoverArtCache.cs`
-
----
-
-### M9: DLNA/UPnP
-**Status:** Pending
-**Goal:** Stream from network media servers
-
-**Deliverables:**
-- [ ] DLNADiscoveryService
-- [ ] DLNAPlaybackEngine
-- [ ] Server browser UI
-- [ ] HTTP streaming playback
-
-**Files to create:**
-- `Services/DLNADiscoveryService.cs`
-- `Core/Playback/DLNAPlaybackEngine.cs`
-
----
-
-### M10: Polish
-**Status:** Pending
-**Goal:** Production-ready, Xbox-deployable
-
-**Deliverables:**
-- [ ] AmpNeon theme
-- [ ] Animations and transitions
-- [ ] Edge case handling
-- [ ] Performance optimization
-- [ ] Xbox deployment testing
-- [ ] User documentation
-- [ ] Release notes
-
----
-
-## Future Ideas
-
-- [ ] 3D visualizers (Vortice.Direct3D11)
-- [ ] Milkdrop preset format support
-- [ ] FFmpeg playback engine
-- [ ] SMB/UNC file access
-- [ ] Custom skins/themes
-- [ ] Keyboard/mouse support
-- [ ] Multi-language support
-- [ ] Plugin system
+User gives go for M0. Execute `plans/M0.md` tasks sequentially, starting sibling reference inspection + native project setup + D3D12/ImGui/CoreWindow frame + gamepad debug overlay; deliver first installable package for Xbox verification (controller/menu/View/LT/RT/quirk check, logs, screenshot).

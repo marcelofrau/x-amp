@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  IgnorableNamespaces="uap mp rescap">
+  <Identity Name="X-Amp.Xbox" Publisher="CN=X-Amp Dev" Version="0.1.0.4" />
+  <mp:PhoneIdentity PhoneProductId="c21fcdd4-8f04-4b6e-a2b2-1c1f95180d92" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
+  <Properties>
+    <DisplayName>X-Amp</DisplayName>
+    <PublisherDisplayName>X-Amp Dev</PublisherDisplayName>
+    <Logo>Assets/StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+    <TargetDeviceFamily Name="Windows.Xbox" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="XAmp.App">
+      <uap:VisualElements
+        DisplayName="X-Amp"
+        Description="Gamepad-first native media player"
+        Square150x150Logo="Assets/Square150x150Logo.png"
+        Square44x44Logo="Assets/Square44x44Logo.png"
+        BackgroundColor="#101820">
+        <uap:DefaultTile
+          ShortName="X-Amp"
+          Square71x71Logo="Assets/Square71x71Logo.png"
+          Square310x310Logo="Assets/Square310x310Logo.png"
+          Wide310x150Logo="Assets/Wide310x150Logo.png" />
+        <uap:SplashScreen Image="Assets/SplashScreen.png" BackgroundColor="#101820" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <uap:Capability Name="removableStorage" />
+    <rescap:Capability Name="broadFileSystemAccess" />
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="expandedResources" />
+  </Capabilities>
+</Package>

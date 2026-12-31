@@ -1,30 +1,31 @@
+[CmdletBinding()]
 param(
     [ValidateSet("Debug", "Release")]
     [string]$Configuration = "Debug",
-    
-    [ValidateSet("x64", "x86", "ARM")]
+
+    [ValidateSet("x64")]
     [string]$Platform = "x64"
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'common.ps1')
+Initialize-XAmpToolchain
 
-# Find MSBuild
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$msbuildPath = & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+Write-Host "Configuring X-Amp app ($Configuration|$Platform)..." -ForegroundColor Cyan
+Initialize-XAmpSolution
 
-if (-not $msbuildPath) {
-    Write-Error "MSBuild not found. Install Visual Studio 2022 with UWP workload."
-    exit 1
-}
+& cmake --build $appBuild --config $Configuration --target X-Amp -- /m
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "Building X-Amp ($Configuration|$Platform)..." -ForegroundColor Cyan
-Write-Host "MSBuild: $msbuildPath"
+Write-Host "Configuring X-Amp tests ($Configuration|$Platform)..." -ForegroundColor Cyan
+& cmake -S (Join-Path $repoRoot "tests") -B $testBuild @generatorArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-& $msbuildPath "X-Amp.sln" /p:Configuration=$Configuration /p:Platform=$Platform /v:minimal
+& cmake --build $testBuild --config $Configuration --target X-Amp.Tests -- /m
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "Build failed!"
-    exit $LASTEXITCODE
-}
+$testExe = Join-Path $testBuild "X-Amp.Tests\$Configuration\X-Amp.Tests.exe"
+& $testExe
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "Build succeeded!" -ForegroundColor Green
+Write-Host "Build and tests succeeded." -ForegroundColor Green
