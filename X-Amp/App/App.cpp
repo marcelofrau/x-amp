@@ -375,7 +375,7 @@ private:
         case System::VirtualKey::Number2: if (firstPress) m_pendingKeys.selectVis = 1; break;
         case System::VirtualKey::Number3: if (firstPress) m_pendingKeys.selectVis = 2; break;
         case System::VirtualKey::Number4: if (firstPress) m_pendingKeys.selectVis = 3; break;
-        case System::VirtualKey::E:     if (firstPress) m_pendingKeys.toggleEq = true; break;
+        case System::VirtualKey::E:     if (firstPress) m_pendingKeys.toggleEqOverlay = true; break;
         case System::VirtualKey::P:     if (firstPress) m_pendingKeys.cycleEqPreset = true; break;
         case System::VirtualKey::O:     if (firstPress) m_pendingKeys.openBrowser = true; break;
         case System::VirtualKey::F4:    if (firstPress) m_pendingKeys.openPrefs = true; break;

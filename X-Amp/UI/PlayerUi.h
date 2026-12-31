@@ -7,8 +7,8 @@
 #include "Core/Playlist.h"
 #include "UI/M0DebugOverlay.h"
 #include "UI/Theme.h"
+#include "UI/VisualFx.h"
 
-#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -18,17 +18,16 @@ namespace XAmp::UI
 enum class FocusRegion : std::uint8_t
 {
     Deck,
-    Visualizer,
-    Eq,
     Playlist,
+    Visualizer,
 };
 
 enum class ModalKind : std::uint8_t
 {
     None,
+    Equalizer,
     Browser,
     RecursivePrompt,
-    DeckActions,
     PlaylistActions,
     Preferences,
     M0Diagnostics,
@@ -49,7 +48,7 @@ struct KeyActions
     bool cycleTheme = false;
     bool cycleVis = false;
     int selectVis = -1; // 0..3
-    bool toggleEq = false;
+    bool toggleEqOverlay = false;
     bool cycleEqPreset = false;
     bool openBrowser = false;
     bool openPrefs = false;
@@ -104,13 +103,13 @@ private:
     void AddBrowserSelected();
     void CommitFolderScan(const std::string& folderPath, bool recursive);
 
-    void RenderDeckRack(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
-    void RenderVisualizerRack(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
-    void RenderEqRack(ImDrawList* draw, ImVec2 min, ImVec2 max, float scale);
-    void RenderPlaylistRack(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
-    void RenderHintsBar(ImDrawList* draw, ImVec2 min, ImVec2 max, float scale);
+    void RenderVisualizerCanvas(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
+    void RenderCompactDeck(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
+    void RenderPlaylistDock(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
+    void RenderEqualizerOverlay(std::uint32_t width, std::uint32_t height, float scale);
+    void RenderLegendFooter(ImDrawList* draw, ImVec2 min, ImVec2 max, float scale);
     void RenderActiveModal(const M0OverlayContext& diagCtx, const Core::GamepadFrameState& pad, float dt, std::uint32_t width, std::uint32_t height, float scale);
-    void RenderToastOverlay(ImDrawList* draw, std::uint32_t width, std::uint32_t height, float scale);
+    void RenderToastOverlay(ImDrawList* draw, std::uint32_t width, float scale);
 
     Audio::AudioEngine& m_engine;
     Core::Settings m_settings{};
@@ -147,7 +146,12 @@ private:
     std::uint64_t m_lastTrackEndedSeq = 0;
     std::string m_lastShownAudioError;
 
-    // Toast banner
+    // Toast banner & smooth UI animation state
+    VisualFxState m_fx{};
+    ModalKind m_lastModal = ModalKind::None;
+    float m_modalAnim = 0.0f;
+    float m_stageFlash = 0.0f;
+    float m_toastAlpha = 0.0f;
     std::string m_toastText;
     bool m_toastIsError = false;
     float m_toastRemaining = 0.0f;

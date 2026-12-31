@@ -63,12 +63,16 @@ add_executable(X-Amp WIN32
     Platform/Logger.h
     Platform/Win32FileSystem.cpp
     Platform/Win32FileSystem.h
+    UI/GamepadGlyphs.cpp
+    UI/GamepadGlyphs.h
     UI/M0DebugOverlay.cpp
     UI/M0DebugOverlay.h
     UI/PlayerUi.cpp
     UI/PlayerUi.h
     UI/Theme.cpp
     UI/Theme.h
+    UI/VisualFx.cpp
+    UI/VisualFx.h
     UI/Visualizers.cpp
     UI/Visualizers.h
     UI/WinampWidgets.cpp
