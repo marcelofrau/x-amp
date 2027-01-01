@@ -9,15 +9,18 @@
     pwsh -NoProfile -File scripts/xbox.ps1 launch
     pwsh -NoProfile -File scripts/xbox.ps1 stop
     pwsh -NoProfile -File scripts/xbox.ps1 logs -Lines 100
+    pwsh -NoProfile -File scripts/xbox.ps1 screenshot -Out shot.png
+    pwsh -NoProfile -Command "./scripts/xbox.ps1 key -Vk 115,40"   # virtual keys, one per frame
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'logs', 'launch', 'stop', 'uninstall')]
+    [ValidateSet('status', 'logs', 'launch', 'stop', 'uninstall', 'screenshot', 'key')]
     [string]$Action = 'status',
     [int]$Lines = 150,
     [string]$File = 'xamp.log',
     [string]$Out = '',
+    [int[]]$Vk = @(),
     [switch]$List,
     [string]$XboxIp = $env:XBOX_IP,
     [int]$PortalPort = 11443,
@@ -147,6 +150,20 @@ switch ($Action) {
         $out = (& curl.exe -s -k -w "`nHTTP_CODE:%{http_code}" @auth @csrfArgs -H 'Content-Length: 0' -X POST "$base/api/taskmanager/app?appid=$appId&package=$pfn") -join "`n"
         if ($out -notmatch 'HTTP_CODE:20[024]') { throw "Launch failed: $($out.Trim())" }
         Write-Host "Launched: $($pkg.PackageFullName)" -ForegroundColor Green
+    }
+
+    'screenshot' {
+        if (-not $Out) { throw 'Provide -Out <file.png>.' }
+        $code = & curl.exe -s -k -w '%{http_code}' @auth -o $Out "$base/ext/screenshot?download=true&hdr=false"
+        if ($code -ne '200') { throw "Screenshot failed (HTTP $code)." }
+        Write-Host "Saved screenshot -> $Out" -ForegroundColor Green
+    }
+
+    'key' {
+        foreach ($code in $Vk) {
+            & curl.exe -s -X POST -H 'X-XAmp-Control: 1' "http://${XboxIp}:8765/key?vk=$code" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'X-Amp probe server is not reachable.' }
+        }
     }
 
     'stop' {
