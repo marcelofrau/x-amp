@@ -20,6 +20,7 @@ enum class FormatCategory : std::uint8_t
     RetroAdlib,
     RetroC64,
     Midi,
+    Video,
 };
 
 struct FormatInfo
@@ -35,6 +36,7 @@ struct FormatInfo
 [[nodiscard]] std::optional<FormatInfo> LookupFormat(std::string_view pathOrName) noexcept;
 [[nodiscard]] bool IsKnownFormat(std::string_view pathOrName) noexcept;
 [[nodiscard]] bool IsDecodableFormat(std::string_view pathOrName) noexcept;
+[[nodiscard]] bool IsVideoFormat(std::string_view pathOrName) noexcept;
 [[nodiscard]] std::string BadgeForFormat(std::string_view pathOrName);
 [[nodiscard]] const char* CategoryLabel(FormatCategory category) noexcept;
 }

@@ -8,12 +8,14 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace XAmp::Audio
 {
@@ -29,18 +31,30 @@ struct PlaybackSnapshot
 {
     PlaybackState state = PlaybackState::Stopped;
     bool isDemo = false;
+    bool hasVideo = false;
     std::size_t demoIdx = 0;
     double positionSec = 0.0;
     double durationSec = 0.0;
     std::uint32_t sampleRate = 48000;
     std::uint32_t bitrateKbps = 0;
     std::uint32_t channels = 2;
+    std::uint32_t videoWidth = 0;
+    std::uint32_t videoHeight = 0;
     std::string codec = "AUD";
+    std::string videoCodec;
     std::string title;
     std::string artist;
     std::string path;
     std::string errorMessage;
     std::uint64_t trackEndedSeq = 0;
+};
+
+struct VideoFrameSnapshot
+{
+    std::uint64_t seq = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::uint8_t> rgba;
 };
 
 class AudioEngine
@@ -72,6 +86,8 @@ public:
     void OnResume();
 
     [[nodiscard]] PlaybackSnapshot Snapshot() const;
+    bool CopyLatestVideoFrame(std::uint64_t lastSeenSeq, VideoFrameSnapshot& outFrame) const;
+
     void UpdateAnalyzerForUi(float deltaSeconds);
     [[nodiscard]] const Core::Dsp::Analyzer& Analyzer() const noexcept { return m_analyzer; }
     [[nodiscard]] Core::Dsp::GraphicEq EqCurvePreview() const;
@@ -110,7 +126,11 @@ private:
     void PushCommand(Command cmd);
     void WorkerMain();
     void HandleCommand(const Command& cmd);
+    [[nodiscard]] double CurrentPositionSec() const;
     void PublishSnapshot();
+    void PublishVideoFrame(DecodedVideoFrame&& frame);
+    void ClearPublishedVideoFrame();
+    void PumpVideoFrameAtCurrentPos();
 
     XAudio2Output m_output;
     FFmpegDecoder m_decoder;
@@ -129,20 +149,29 @@ private:
     PlaybackSnapshot m_published{};
     Core::Dsp::TrackerLiveOverride m_publishedTracker{};
 
+    mutable std::mutex m_videoMutex;
+    VideoFrameSnapshot m_publishedVideo{};
+
     // Worker-owned playback state
     PlaybackState m_state = PlaybackState::Stopped;
     bool m_isDemo = false;
+    bool m_hasAudioStream = false;
+    bool m_hasVideoStream = false;
     std::size_t m_demoIdx = 0;
     bool m_hasSource = false;
     bool m_wasPlayingBeforeSuspend = false;
     double m_durationSec = 0.0;
     double m_seekBaseSec = 0.0;
+    std::chrono::steady_clock::time_point m_videoClockStart{};
     std::uint64_t m_samplesPlayedAtBase = 0;
     std::uint64_t m_decodedFramesSinceSeek = 0;
     std::uint32_t m_sampleRate = 48000;
     std::uint32_t m_bitrateKbps = 0;
     std::uint32_t m_channels = 2;
+    std::uint32_t m_videoWidth = 0;
+    std::uint32_t m_videoHeight = 0;
     std::string m_codec = "AUD";
+    std::string m_videoCodec;
     std::string m_title;
     std::string m_artist;
     std::string m_path;

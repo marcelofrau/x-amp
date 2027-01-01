@@ -375,6 +375,8 @@ private:
         case System::VirtualKey::Number2: if (firstPress) m_pendingKeys.selectVis = 1; break;
         case System::VirtualKey::Number3: if (firstPress) m_pendingKeys.selectVis = 2; break;
         case System::VirtualKey::Number4: if (firstPress) m_pendingKeys.selectVis = 3; break;
+        case System::VirtualKey::F:
+        case System::VirtualKey::F11:   if (firstPress) m_pendingKeys.toggleFullscreen = true; break;
         case System::VirtualKey::E:     if (firstPress) m_pendingKeys.toggleEqOverlay = true; break;
         case System::VirtualKey::P:     if (firstPress) m_pendingKeys.cycleEqPreset = true; break;
         case System::VirtualKey::O:     if (firstPress) m_pendingKeys.openBrowser = true; break;
@@ -540,6 +542,29 @@ private:
 
         m_renderer.BeginFrame(deltaSec);
 
+        // Upload any newly decoded RGBA video frame into the D3D12 streaming texture
+        if (m_audio.CopyLatestVideoFrame(m_lastVideoSeq, m_videoFrame))
+        {
+            m_lastVideoSeq = m_videoFrame.seq;
+            if (m_videoFrame.width > 0 && m_videoFrame.height > 0 && !m_videoFrame.rgba.empty())
+            {
+                (void)m_renderer.UpdateVideoFrame(
+                    m_videoFrame.rgba.data(),
+                    m_videoFrame.width,
+                    m_videoFrame.height,
+                    m_videoFrame.width * 4u);
+            }
+            else
+            {
+                m_renderer.ClearVideoTexture();
+            }
+        }
+
+        XAmp::UI::VideoSurfaceInfo videoSurface{};
+        videoSurface.textureId = m_renderer.VideoTextureId();
+        videoSurface.width = m_renderer.VideoWidth();
+        videoSurface.height = m_renderer.VideoHeight();
+
         XAmp::UI::M0OverlayContext diagCtx;
         diagCtx.deviceFamily = m_deviceFamily;
         diagCtx.adapterName = m_renderer.AdapterName();
@@ -567,6 +592,7 @@ private:
             diagCtx,
             pad,
             keys,
+            videoSurface,
             deltaSec,
             m_renderer.Width(),
             m_renderer.Height(),
@@ -624,6 +650,8 @@ private:
     Platform::D3D12Renderer m_renderer;
     Platform::GamepadInput m_gamepad;
     Audio::AudioEngine m_audio;
+    Audio::VideoFrameSnapshot m_videoFrame{};
+    std::uint64_t m_lastVideoSeq = 0;
     XAmp::UI::PlayerUi m_playerUi{ m_audio };
     XAmp::UI::KeyActions m_pendingKeys{};
     std::vector<unsigned char> m_fontBytes;

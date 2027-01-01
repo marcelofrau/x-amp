@@ -39,8 +39,8 @@ void TestVersion()
     Check(
         XAmp::Core::kVersionMajor == 0 &&
         XAmp::Core::kVersionMinor == 2 &&
-        XAmp::Core::kVersionPatch == 0 &&
-        XAmp::Core::kVersionBuild >= 1,
+        XAmp::Core::kVersionPatch == 1 &&
+        XAmp::Core::kVersionBuild >= 0,
         "version constants");
 }
 
@@ -48,12 +48,16 @@ void TestFormatsRegistry()
 {
     using namespace XAmp::Core;
     const auto all = AllFormats();
-    Check(all.size() >= 200, "formats registry has 200+ entries");
+    Check(all.size() >= 215, "formats registry has 215+ entries including video");
     Check(IsDecodableFormat("C:\\Music\\track.FLAC"), "case-insensitive FLAC decodable");
     Check(IsDecodableFormat("song.mp3") && IsDecodableFormat("song.opus") && IsDecodableFormat("song.m4a"),
         "core lossy formats decodable");
+    Check(IsVideoFormat("clip.mp4") && IsVideoFormat("movie.MKV") && IsVideoFormat("demo.webm") &&
+          IsDecodableFormat("clip.mp4") && !IsVideoFormat("track.flac"),
+        "video formats registered and decodable");
     Check(IsKnownFormat("song.mid") && !IsDecodableFormat("song.mid"), "MIDI known but gated for M3");
-    Check(BadgeForFormat("track.flac") == "FLAC" && BadgeForFormat("boss.nsf") == "NES", "format badges match");
+    Check(BadgeForFormat("track.flac") == "FLAC" && BadgeForFormat("boss.nsf") == "NES" && BadgeForFormat("clip.mp4") == "MP4",
+        "format badges match");
 }
 
 void TestConfigRoundTripAndReset()

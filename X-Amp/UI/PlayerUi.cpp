@@ -263,6 +263,46 @@ void PlayerUi::CycleFocusRegion()
     }
 }
 
+void PlayerUi::ToggleFullscreenStage()
+{
+    m_fullscreenStage = !m_fullscreenStage;
+    m_fullscreenHudTimer = 3.8f;
+    m_stageFlash = 0.85f;
+    ShowToast(m_fullscreenStage ? "Fullscreen Cinema ON" : "Fullscreen Cinema OFF", false, 2.2f);
+}
+
+void PlayerUi::CycleStageView(bool hasVideo, int direction)
+{
+    const int dir = direction >= 0 ? 1 : -1;
+    if (hasVideo)
+    {
+        // Order: Video (-1) <-> FFT (0) <-> TRK (1) <-> CRT (2) <-> WFL (3)
+        int slot = m_preferVideoView ? 0 : (static_cast<int>(m_settings.visMode % 4u) + 1);
+        slot = (slot + 5 + dir) % 5;
+        if (slot == 0)
+        {
+            m_preferVideoView = true;
+            m_stageFlash = 0.9f;
+            ShowToast("Stage: Video");
+        }
+        else
+        {
+            m_preferVideoView = false;
+            m_settings.visMode = static_cast<std::uint8_t>(slot - 1);
+            m_configDirty = true;
+            m_stageFlash = 1.0f;
+            ShowToast(std::string("Visualizer: ") + VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode)));
+        }
+    }
+    else
+    {
+        m_settings.visMode = static_cast<std::uint8_t>((m_settings.visMode + 4 + dir) % 4);
+        m_configDirty = true;
+        m_stageFlash = 1.0f;
+        ShowToast(std::string("Visualizer: ") + VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode)));
+    }
+}
+
 void PlayerUi::OpenBrowserModal()
 {
     m_modal = ModalKind::Browser;
@@ -427,7 +467,11 @@ void PlayerUi::CommitFolderScan(const std::string& folderPath, bool recursive)
     Platform::Logger::Info("browser", "folder scan \"" + folderPath + "\" recursive=" + (recursive ? "1" : "0") + " -> " + msg);
 }
 
-void PlayerUi::HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyActions& keys, float dt)
+void PlayerUi::HandleGlobalInput(
+    const Core::GamepadFrameState& pad,
+    const KeyActions& keys,
+    const Audio::PlaybackSnapshot& snap,
+    float dt)
 {
     using Core::GamepadButton;
     using Core::HasButton;
@@ -470,7 +514,12 @@ void PlayerUi::HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyAc
         m_prefsCursor = 0;
         return;
     }
-    if (HasButton(pad.pressed, GamepadButton::View) || keys.cycleFocus)
+    if (HasButton(pad.pressed, GamepadButton::View) || keys.toggleFullscreen)
+    {
+        ToggleFullscreenStage();
+        return;
+    }
+    if (keys.cycleFocus && !m_fullscreenStage)
     {
         CycleFocusRegion();
         return;
@@ -485,13 +534,11 @@ void PlayerUi::HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyAc
     }
     if (keys.cycleVis)
     {
-        m_settings.visMode = static_cast<std::uint8_t>((m_settings.visMode + 1) % 4u);
-        m_configDirty = true;
-        m_stageFlash = 1.0f;
-        ShowToast(std::string("Visualizer: ") + VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode)));
+        CycleStageView(snap.hasVideo, 1);
     }
     if (keys.selectVis >= 0 && keys.selectVis < 4)
     {
+        m_preferVideoView = false;
         m_settings.visMode = static_cast<std::uint8_t>(keys.selectVis);
         m_configDirty = true;
         m_stageFlash = 1.0f;
@@ -520,8 +567,8 @@ void PlayerUi::HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyAc
             m_engine.TogglePlayPause();
     }
 
-    // Continuous trigger seek when not paging Playlist
-    if (m_focus != FocusRegion::Playlist)
+    // Continuous trigger seek (always active in Fullscreen, or outside Playlist paging)
+    if (m_fullscreenStage || m_focus != FocusRegion::Playlist)
     {
         const bool lt = HasButton(pad.held, GamepadButton::LeftTrigger);
         const bool rt = HasButton(pad.held, GamepadButton::RightTrigger);
@@ -537,8 +584,8 @@ void PlayerUi::HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyAc
         }
     }
 
-    // Right stick analog Volume / Balance (always available on Deck & Visualizer)
-    if ((m_focus == FocusRegion::Deck || m_focus == FocusRegion::Visualizer) && pad.connected)
+    // Right stick analog Volume / Balance (always available in Fullscreen, Deck & Visualizer)
+    if ((m_fullscreenStage || m_focus == FocusRegion::Deck || m_focus == FocusRegion::Visualizer) && pad.connected)
     {
         if (std::abs(pad.rightStickFilteredY) > 0.01f)
         {
@@ -575,7 +622,11 @@ void PlayerUi::HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyAc
     }
 }
 
-void PlayerUi::HandleRegionInput(const Core::GamepadFrameState& pad, const KeyActions& keys, float)
+void PlayerUi::HandleRegionInput(
+    const Core::GamepadFrameState& pad,
+    const KeyActions& keys,
+    const Audio::PlaybackSnapshot& snap,
+    float)
 {
     if (m_modal != ModalKind::None)
         return;
@@ -593,6 +644,48 @@ void PlayerUi::HandleRegionInput(const Core::GamepadFrameState& pad, const KeyAc
     const bool pressB = HasButton(pad.pressed, GamepadButton::B) || keys.back;
     const bool pressX = HasButton(pad.pressed, GamepadButton::X) || keys.addSelected;
     const bool pressY = HasButton(pad.pressed, GamepadButton::Y) || keys.openActions;
+
+    // Dedicated Fullscreen Cinema input mapping (controls Video or Visualizer edge-to-edge)
+    if (m_fullscreenStage)
+    {
+        if (pressB)
+        {
+            ToggleFullscreenStage();
+            return;
+        }
+        if (pressA)
+        {
+            if (m_playlist.Tracks().empty())
+                ShowToast("Playlist empty — Press X to browse");
+            else if (!m_playlist.currentIdx)
+                PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
+            else
+                m_engine.TogglePlayPause();
+        }
+        if (left) CycleStageView(snap.hasVideo, -1);
+        if (right) CycleStageView(snap.hasVideo, 1);
+        if (up)
+        {
+            const int nextVol = std::clamp(static_cast<int>(m_settings.volume) + 5, 0, 100);
+            m_settings.volume = static_cast<std::uint32_t>(nextVol);
+            m_settings.muted = false;
+            m_engine.SetVolume(m_settings.volume);
+            m_engine.SetMuted(false);
+            m_configDirty = true;
+            ShowToast("Volume: " + std::to_string(m_settings.volume) + "%", false, 1.5f);
+        }
+        if (down)
+        {
+            const int nextVol = std::clamp(static_cast<int>(m_settings.volume) - 5, 0, 100);
+            m_settings.volume = static_cast<std::uint32_t>(nextVol);
+            m_engine.SetVolume(m_settings.volume);
+            m_configDirty = true;
+            ShowToast("Volume: " + std::to_string(m_settings.volume) + "%", false, 1.5f);
+        }
+        if (pressX) OpenBrowserModal();
+        if (pressY) m_modal = ModalKind::Equalizer;
+        return;
+    }
 
     switch (m_focus)
     {
@@ -652,23 +745,14 @@ void PlayerUi::HandleRegionInput(const Core::GamepadFrameState& pad, const KeyAc
     }
 
     case FocusRegion::Visualizer:
-        if (pressA || right)
-        {
-            m_settings.visMode = static_cast<std::uint8_t>((m_settings.visMode + 1) % 4u);
-            m_configDirty = true;
-            ShowToast(std::string("Visualizer: ") + VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode)));
-        }
-        if (left)
-        {
-            m_settings.visMode = static_cast<std::uint8_t>((m_settings.visMode + 3) % 4u);
-            m_configDirty = true;
-            ShowToast(std::string("Visualizer: ") + VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode)));
-        }
+        if (pressA || right) CycleStageView(snap.hasVideo, 1);
+        if (left) CycleStageView(snap.hasVideo, -1);
         if (pressX)
         {
             m_settings.themeIdx = (m_settings.themeIdx + 1) % AllThemes().size();
             m_themeChanged = true;
             m_configDirty = true;
+            m_stageFlash = 1.0f;
             ShowToast(std::string("Theme: ") + ActiveTheme().name);
         }
         if (pressY) m_modal = ModalKind::Equalizer;
@@ -937,10 +1021,12 @@ void PlayerUi::RenderVisualizerCanvas(
     ImVec2 min,
     ImVec2 max,
     const Audio::PlaybackSnapshot& snap,
+    const VideoSurfaceInfo& video,
+    float hudAlpha,
     float scale)
 {
     const Theme& theme = ActiveTheme();
-    const bool focused = (m_modal == ModalKind::None && m_focus == FocusRegion::Visualizer);
+    const bool focused = (m_modal == ModalKind::None && (m_focus == FocusRegion::Visualizer || m_fullscreenStage));
 
     std::string title = snap.title;
     if (title.empty())
@@ -951,27 +1037,80 @@ void PlayerUi::RenderVisualizerCanvas(
             title = "X-AMP";
     }
     std::string subtitle = snap.artist;
-    if (!snap.codec.empty())
+    if (snap.hasVideo && snap.videoWidth > 0 && snap.videoHeight > 0)
+    {
+        if (!subtitle.empty()) subtitle += "  ·  ";
+        subtitle += std::to_string(snap.videoWidth) + "x" + std::to_string(snap.videoHeight);
+        if (!snap.videoCodec.empty())
+            subtitle += " " + snap.videoCodec;
+    }
+    else if (!snap.codec.empty())
     {
         if (!subtitle.empty()) subtitle += "  ·  ";
         subtitle += snap.codec;
     }
 
-    // Full-bleed borderless wallpaper canvas with live particles, aurora & CRT FX!
-    RenderVisualizerStage(
-        draw,
-        min,
-        max,
-        static_cast<VisualizerMode>(m_settings.visMode % 4u),
-        m_engine.Analyzer(),
-        m_fx,
-        theme,
-        m_settings.vuPeakHold,
-        title,
-        subtitle,
-        scale);
+    const bool showingVideo = snap.hasVideo && m_preferVideoView;
+    if (showingVideo)
+    {
+        // Cinema obsidian backdrop with subtle reactive theme ambilight glow behind the video frame
+        draw->AddRectFilled(min, max, IM_COL32(6, 8, 12, 255));
+        const float glowA = 0.08f + m_fx.beatPulse * 0.10f;
+        draw->AddRectFilledMultiColor(
+            min, { max.x, min.y + (max.y - min.y) * 0.35f },
+            theme.lcdAccent.ToImU32(glowA), theme.lcdAccent.ToImU32(glowA),
+            theme.lcdAccent.ToImU32(0.0f), theme.lcdAccent.ToImU32(0.0f));
+        draw->AddRectFilledMultiColor(
+            { min.x, max.y - (max.y - min.y) * 0.25f }, max,
+            theme.lcdFg.ToImU32(0.0f), theme.lcdFg.ToImU32(0.0f),
+            theme.lcdFg.ToImU32(glowA * 0.7f), theme.lcdFg.ToImU32(glowA * 0.7f));
 
-    // Subtle luminous sweep flash when switching visualizer or theme
+        if (video.textureId != 0 && video.width > 0 && video.height > 0)
+        {
+            const float stageW = std::max(1.0f, max.x - min.x);
+            const float stageH = std::max(1.0f, max.y - min.y);
+            const float vidAspect = static_cast<float>(video.width) / static_cast<float>(video.height);
+            const float stageAspect = stageW / stageH;
+
+            float drawW = stageW;
+            float drawH = stageH;
+            if (vidAspect > stageAspect)
+                drawH = stageW / vidAspect;
+            else
+                drawW = stageH * vidAspect;
+
+            const ImVec2 vMin{ min.x + (stageW - drawW) * 0.5f, min.y + (stageH - drawH) * 0.5f };
+            const ImVec2 vMax{ vMin.x + drawW, vMin.y + drawH };
+            draw->AddImage(reinterpret_cast<ImTextureID>(video.textureId), vMin, vMax);
+        }
+        else
+        {
+            const char* loadingTxt = "DECODING VIDEO STREAM...";
+            const ImVec2 lTs = ImGui::CalcTextSize(loadingTxt);
+            draw->AddText(
+                { (min.x + max.x - lTs.x) * 0.5f, (min.y + max.y - lTs.y) * 0.5f },
+                theme.lcdAccent.ToImU32(0.85f),
+                loadingTxt);
+        }
+    }
+    else
+    {
+        // Full-bleed borderless wallpaper canvas with live particles, aurora & CRT FX!
+        RenderVisualizerStage(
+            draw,
+            min,
+            max,
+            static_cast<VisualizerMode>(m_settings.visMode % 4u),
+            m_engine.Analyzer(),
+            m_fx,
+            theme,
+            m_settings.vuPeakHold,
+            title,
+            subtitle,
+            scale);
+    }
+
+    // Subtle luminous sweep flash when switching visualizer, video, fullscreen, or theme
     if (m_stageFlash > 0.01f)
     {
         const float sweepX = min.x + (1.0f - m_stageFlash) * (max.x - min.x);
@@ -983,69 +1122,174 @@ void PlayerUi::RenderVisualizerCanvas(
         draw->AddRectFilled(min, max, theme.textHighlight.ToImU32(m_stageFlash * 0.06f));
     }
 
-    // Subtle floating HUD pills in top-left corner (no window chrome!)
-    const float hudX0 = min.x + 24.0f * scale;
-    const float hudY0 = min.y + 18.0f * scale;
-    const float chipH = 30.0f * scale;
-    const float chipW = 62.0f * scale;
-
-    float cx = hudX0;
-    for (std::uint8_t i = 0; i < 4; ++i)
+    // Floating translucent HUD pills (auto-fades cleanly in Fullscreen cinema mode!)
+    if (hudAlpha > 0.02f)
     {
-        const auto mode = static_cast<VisualizerMode>(i);
-        const bool active = (m_settings.visMode % 4u) == i;
-        const ImVec2 cMin{ cx, hudY0 };
-        const ImVec2 cMax{ cx + chipW, hudY0 + chipH };
+        const float hudX0 = min.x + 24.0f * scale;
+        const float hudY0 = min.y + 18.0f * scale;
+        const float chipH = 30.0f * scale;
+        const float chipW = 62.0f * scale;
 
-        ImGui::SetCursorScreenPos(cMin);
-        char id[24]{};
-        std::snprintf(id, sizeof(id), "##StageVis%u", static_cast<unsigned>(i));
-        if (ImGui::InvisibleButton(id, { chipW, chipH }))
+        float cx = hudX0;
+
+        // [VID] chip shown whenever the active track has a video stream
+        if (snap.hasVideo)
         {
-            m_settings.visMode = i;
-            m_configDirty = true;
+            const bool active = m_preferVideoView;
+            const ImVec2 cMin{ cx, hudY0 };
+            const ImVec2 cMax{ cx + chipW, hudY0 + chipH };
+
+            ImGui::SetCursorScreenPos(cMin);
+            if (ImGui::InvisibleButton("##StageVid", { chipW, chipH }))
+            {
+                m_preferVideoView = true;
+                m_stageFlash = 0.85f;
+            }
+            const bool hov = ImGui::IsItemHovered();
+
+            draw->AddRectFilled(
+                cMin, cMax,
+                active ? theme.selBg.ToImU32(0.92f * hudAlpha) : (hov ? theme.chassisBg.ToImU32(0.78f * hudAlpha) : theme.lcdBg.ToImU32(0.65f * hudAlpha)),
+                5.0f * scale);
+            draw->AddRect(
+                cMin, cMax,
+                active ? theme.lcdFg.ToImU32(hudAlpha) : theme.bevelHi.ToImU32(0.4f * hudAlpha),
+                5.0f * scale,
+                0,
+                active ? 1.8f : 1.0f);
+
+            const char* lbl = "VID";
+            const ImVec2 ts = ImGui::CalcTextSize(lbl);
+            draw->AddText(
+                { cMin.x + (chipW - ts.x) * 0.5f, cMin.y + (chipH - ts.y) * 0.5f },
+                active ? theme.textHighlight.ToImU32(hudAlpha) : theme.lcdFg.ToImU32(0.9f * hudAlpha),
+                lbl);
+            cx += chipW + 8.0f * scale;
         }
-        const bool hov = ImGui::IsItemHovered();
+
+        for (std::uint8_t i = 0; i < 4; ++i)
+        {
+            const auto mode = static_cast<VisualizerMode>(i);
+            const bool active = (!showingVideo) && ((m_settings.visMode % 4u) == i);
+            const ImVec2 cMin{ cx, hudY0 };
+            const ImVec2 cMax{ cx + chipW, hudY0 + chipH };
+
+            ImGui::SetCursorScreenPos(cMin);
+            char id[24]{};
+            std::snprintf(id, sizeof(id), "##StageVis%u", static_cast<unsigned>(i));
+            if (ImGui::InvisibleButton(id, { chipW, chipH }))
+            {
+                m_preferVideoView = false;
+                m_settings.visMode = i;
+                m_configDirty = true;
+                m_stageFlash = 0.85f;
+            }
+            const bool hov = ImGui::IsItemHovered();
+
+            draw->AddRectFilled(
+                cMin, cMax,
+                active ? theme.selBg.ToImU32(0.88f * hudAlpha) : (hov ? theme.chassisBg.ToImU32(0.75f * hudAlpha) : theme.lcdBg.ToImU32(0.62f * hudAlpha)),
+                5.0f * scale);
+            draw->AddRect(
+                cMin, cMax,
+                active ? (focused ? theme.lcdFg.ToImU32(hudAlpha) : theme.lcdAccent.ToImU32(0.95f * hudAlpha)) : theme.bevelHi.ToImU32(0.35f * hudAlpha),
+                5.0f * scale,
+                0,
+                active ? 1.6f : 1.0f);
+
+            const char* lbl = VisualizerModeShortName(mode);
+            const ImVec2 ts = ImGui::CalcTextSize(lbl);
+            draw->AddText(
+                { cMin.x + (chipW - ts.x) * 0.5f, cMin.y + (chipH - ts.y) * 0.5f },
+                active ? theme.textHighlight.ToImU32(hudAlpha) : theme.textMuted.ToImU32(0.9f * hudAlpha),
+                lbl);
+            cx += chipW + 8.0f * scale;
+        }
+
+        // Top-right Fullscreen pill (with embedded Xbox View glyph!)
+        const char* fsLabel = m_fullscreenStage ? "EXIT" : "FULL";
+        const ImVec2 fsTs = ImGui::CalcTextSize(fsLabel);
+        const float glyphH = 18.0f * scale;
+        const float fsW = fsTs.x + glyphH + 34.0f * scale;
+        const ImVec2 fsMin{ max.x - 24.0f * scale - fsW, hudY0 };
+        const ImVec2 fsMax{ max.x - 24.0f * scale, hudY0 + chipH };
+        ImGui::SetCursorScreenPos(fsMin);
+        if (ImGui::InvisibleButton("##StageFullscreen", { fsW, chipH }))
+            ToggleFullscreenStage();
+        const bool fsHov = ImGui::IsItemHovered();
 
         draw->AddRectFilled(
-            cMin, cMax,
-            active ? theme.selBg.ToImU32(0.88f) : (hov ? theme.chassisBg.ToImU32(0.75f) : theme.lcdBg.ToImU32(0.62f)),
+            fsMin, fsMax,
+            m_fullscreenStage ? theme.selBg.ToImU32(0.90f * hudAlpha) : (fsHov ? theme.chassisBg.ToImU32(0.82f * hudAlpha) : theme.lcdBg.ToImU32(0.68f * hudAlpha)),
             5.0f * scale);
         draw->AddRect(
-            cMin, cMax,
-            active ? (focused ? theme.lcdFg.ToImU32(1.0f) : theme.lcdAccent.ToImU32(0.95f)) : theme.bevelHi.ToImU32(0.35f),
-            5.0f * scale,
-            0,
-            active ? 1.6f : 1.0f);
+            fsMin, fsMax,
+            (m_fullscreenStage || fsHov) ? theme.lcdFg.ToImU32(0.95f * hudAlpha) : theme.lcdAccent.ToImU32(0.70f * hudAlpha),
+            5.0f * scale, 0, 1.4f);
 
-        const char* lbl = VisualizerModeShortName(mode);
-        const ImVec2 ts = ImGui::CalcTextSize(lbl);
+        const float gw = DrawXboxGlyph(draw, { fsMin.x + 10.0f * scale, fsMin.y + (chipH - glyphH) * 0.5f }, glyphH, XboxGlyph::View, theme);
         draw->AddText(
-            { cMin.x + (chipW - ts.x) * 0.5f, cMin.y + (chipH - ts.y) * 0.5f },
-            active ? theme.textHighlight.ToImU32(1.0f) : theme.textMuted.ToImU32(0.9f),
-            lbl);
-        cx += chipW + 8.0f * scale;
+            { fsMin.x + 10.0f * scale + gw + 7.0f * scale, fsMin.y + (chipH - fsTs.y) * 0.5f },
+            m_fullscreenStage ? theme.textHighlight.ToImU32(hudAlpha) : theme.lcdFg.ToImU32(0.95f * hudAlpha),
+            fsLabel);
+
+        // Theme badge pill immediately to the left of Fullscreen pill
+        const std::string themeBadge = std::string(theme.shortTag);
+        const ImVec2 tTs = ImGui::CalcTextSize(themeBadge.c_str());
+        const float tW = tTs.x + 24.0f * scale;
+        const ImVec2 tMin{ fsMin.x - 10.0f * scale - tW, hudY0 };
+        const ImVec2 tMax{ fsMin.x - 10.0f * scale, hudY0 + chipH };
+        ImGui::SetCursorScreenPos(tMin);
+        if (ImGui::InvisibleButton("##StageTheme", { tW, chipH }))
+        {
+            m_settings.themeIdx = (m_settings.themeIdx + 1) % AllThemes().size();
+            m_themeChanged = true;
+            m_configDirty = true;
+            m_stageFlash = 0.85f;
+        }
+        draw->AddRectFilled(tMin, tMax, theme.lcdBg.ToImU32(0.62f * hudAlpha), 5.0f * scale);
+        draw->AddRect(tMin, tMax, focused ? theme.lcdAccent.ToImU32(0.85f * hudAlpha) : theme.bevelHi.ToImU32(0.4f * hudAlpha), 5.0f * scale, 0, 1.2f);
+        draw->AddText({ tMin.x + 12.0f * scale, tMin.y + (chipH - tTs.y) * 0.5f }, theme.lcdAccent.ToImU32(0.95f * hudAlpha), themeBadge.c_str());
+
+        // Cinema Fullscreen centered track & progress pill (only when enough width between left & right pills)
+        if (m_fullscreenStage && (tMin.x - cx) > 220.0f * scale)
+        {
+            const std::string timeStr = FormatMmSs(snap.positionSec) + " / " + (snap.durationSec > 0.01 ? FormatMmSs(snap.durationSec) : "--:--");
+            const std::string infoLine = title + "   ·   " + timeStr;
+            const ImVec2 iTs = ImGui::CalcTextSize(infoLine.c_str());
+            const float availCenterW = (tMin.x - cx) - 24.0f * scale;
+            const float pillW = std::min(availCenterW, iTs.x + 36.0f * scale);
+            const float pillX = cx + ((tMin.x - cx) - pillW) * 0.5f;
+            const ImVec2 pMin{ pillX, hudY0 };
+            const ImVec2 pMax{ pillX + pillW, hudY0 + chipH };
+
+            draw->AddRectFilled(pMin, pMax, theme.lcdBg.ToImU32(0.76f * hudAlpha), 5.0f * scale);
+            draw->AddRect(pMin, pMax, theme.bevelHi.ToImU32(0.42f * hudAlpha), 5.0f * scale, 0, 1.0f);
+
+            draw->PushClipRect({ pMin.x + 10.0f * scale, pMin.y }, { pMax.x - 10.0f * scale, pMax.y }, true);
+            draw->AddText(
+                { pMin.x + std::max(10.0f * scale, (pillW - iTs.x) * 0.5f), pMin.y + (chipH - iTs.y) * 0.5f - 1.5f * scale },
+                theme.textHighlight.ToImU32(hudAlpha),
+                infoLine.c_str());
+            draw->PopClipRect();
+
+            // Thin luminous progress hairline along bottom of cinema pill
+            const float prog = (snap.durationSec > 0.01) ? static_cast<float>(std::clamp(snap.positionSec / snap.durationSec, 0.0, 1.0)) : 0.0f;
+            const float barY = pMax.y - 3.0f * scale;
+            draw->AddLine({ pMin.x + 6.0f * scale, barY }, { pMax.x - 6.0f * scale, barY }, theme.vuOff.ToImU32(0.7f * hudAlpha), 2.0f * scale);
+            if (prog > 0.001f)
+            {
+                draw->AddLine(
+                    { pMin.x + 6.0f * scale, barY },
+                    { pMin.x + 6.0f * scale + (pillW - 12.0f * scale) * prog, barY },
+                    theme.lcdFg.ToImU32(hudAlpha),
+                    2.2f * scale);
+            }
+        }
     }
 
-    // Subtle floating theme badge pill on top-right of the visualizer stage
-    const std::string themeBadge = std::string(theme.shortTag);
-    const ImVec2 tTs = ImGui::CalcTextSize(themeBadge.c_str());
-    const float tW = tTs.x + 26.0f * scale;
-    const ImVec2 tMin{ max.x - 24.0f * scale - tW, hudY0 };
-    const ImVec2 tMax{ max.x - 24.0f * scale, hudY0 + chipH };
-    ImGui::SetCursorScreenPos(tMin);
-    if (ImGui::InvisibleButton("##StageTheme", { tW, chipH }))
-    {
-        m_settings.themeIdx = (m_settings.themeIdx + 1) % AllThemes().size();
-        m_themeChanged = true;
-        m_configDirty = true;
-    }
-    draw->AddRectFilled(tMin, tMax, theme.lcdBg.ToImU32(0.62f), 5.0f * scale);
-    draw->AddRect(tMin, tMax, focused ? theme.lcdAccent.ToImU32(0.9f) : theme.bevelHi.ToImU32(0.4f), 5.0f * scale, 0, 1.2f);
-    draw->AddText({ tMin.x + 13.0f * scale, tMin.y + (chipH - tTs.y) * 0.5f }, theme.lcdAccent.ToImU32(0.95f), themeBadge.c_str());
-
-    // Breathing focus glow accent along top edge when Visualizer stage is focused
-    if (focused)
+    // Breathing focus glow accent along top edge when Visualizer stage is focused in split mode
+    if (focused && !m_fullscreenStage)
     {
         const float pulse = 0.65f + 0.35f * std::sin(m_fx.timeSec * 3.8f);
         draw->AddRectFilled({ min.x, min.y }, { max.x, min.y + 3.0f * scale }, theme.lcdAccent.ToImU32(pulse));
@@ -1557,7 +1801,12 @@ void PlayerUi::RenderEqualizerOverlay(std::uint32_t width, std::uint32_t height,
     ImGui::End();
 }
 
-void PlayerUi::RenderLegendFooter(ImDrawList* draw, ImVec2 min, ImVec2 max, float scale)
+void PlayerUi::RenderLegendFooter(
+    ImDrawList* draw,
+    ImVec2 min,
+    ImVec2 max,
+    const Audio::PlaybackSnapshot& snap,
+    float scale)
 {
     const Theme& theme = ActiveTheme();
     std::string rightBadge;
@@ -1619,6 +1868,32 @@ void PlayerUi::RenderLegendFooter(ImDrawList* draw, ImVec2 min, ImVec2 max, floa
         return;
     }
 
+    if (m_fullscreenStage)
+    {
+        constexpr std::array<LegendHint, 8> kHints = {{
+            { XboxGlyph::A, "Play/Pause" },
+            { XboxGlyph::DPadLR, "Video / Visual" },
+            { XboxGlyph::LbRb, "Track" },
+            { XboxGlyph::LtRt, "Seek" },
+            { XboxGlyph::RightStick, "Vol/Bal" },
+            { XboxGlyph::Y, "Equalizer" },
+            { XboxGlyph::X, "Browse" },
+            { XboxGlyph::B, "Exit Full" },
+        }};
+        if (snap.hasVideo && m_preferVideoView)
+        {
+            rightBadge = "CINEMA · VID";
+            if (snap.videoHeight > 0)
+                rightBadge += " " + std::to_string(snap.videoHeight) + "P";
+        }
+        else
+        {
+            rightBadge = std::string("CINEMA · ") + VisualizerModeShortName(static_cast<VisualizerMode>(m_settings.visMode % 4u));
+        }
+        DrawGamepadLegendBar(draw, min, max, kHints, rightBadge.c_str(), theme, scale);
+        return;
+    }
+
     switch (m_focus)
     {
     case FocusRegion::Deck:
@@ -1631,10 +1906,10 @@ void PlayerUi::RenderLegendFooter(ImDrawList* draw, ImVec2 min, ImVec2 max, floa
             { XboxGlyph::LtRt, "Seek" },
             { XboxGlyph::RightStick, "Vol/Bal" },
             { XboxGlyph::R3, "Theme" },
-            { XboxGlyph::View, "Focus" },
+            { XboxGlyph::View, "Fullscreen" },
             { XboxGlyph::Menu, "Menu" },
         }};
-        rightBadge = std::string("DECK · ") + VisualizerModeShortName(static_cast<VisualizerMode>(m_settings.visMode % 4u));
+        rightBadge = std::string("DECK · ") + (snap.hasVideo && m_preferVideoView ? "VID" : VisualizerModeShortName(static_cast<VisualizerMode>(m_settings.visMode % 4u)));
         DrawGamepadLegendBar(draw, min, max, kHints, rightBadge.c_str(), theme, scale);
         break;
     }
@@ -1646,24 +1921,25 @@ void PlayerUi::RenderLegendFooter(ImDrawList* draw, ImVec2 min, ImVec2 max, floa
             { XboxGlyph::A, "Play Track" },
             { XboxGlyph::X, "Shuffle" },
             { XboxGlyph::Y, "Actions" },
+            { XboxGlyph::View, "Fullscreen" },
             { XboxGlyph::B, "Deck" },
-            { XboxGlyph::View, "Focus" },
         }};
         DrawGamepadLegendBar(draw, min, max, kHints, "PLAYLIST", theme, scale);
         break;
     }
     case FocusRegion::Visualizer:
     {
-        constexpr std::array<LegendHint, 7> kHints = {{
-            { XboxGlyph::A, "Next Visual" },
-            { XboxGlyph::DPadLR, "Switch Visual" },
+        constexpr std::array<LegendHint, 8> kHints = {{
+            { XboxGlyph::A, "Next Stage" },
+            { XboxGlyph::DPadLR, "Video / Visual" },
+            { XboxGlyph::View, "Fullscreen" },
             { XboxGlyph::X, "Theme" },
             { XboxGlyph::Y, "Equalizer" },
             { XboxGlyph::LbRb, "Track" },
             { XboxGlyph::B, "Deck" },
             { XboxGlyph::Menu, "Menu" },
         }};
-        rightBadge = std::string("VISUAL · ") + VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % 4u));
+        rightBadge = std::string("STAGE · ") + (snap.hasVideo && m_preferVideoView ? "VIDEO" : VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % 4u)));
         DrawGamepadLegendBar(draw, min, max, kHints, rightBadge.c_str(), theme, scale);
         break;
     }
@@ -1889,9 +2165,9 @@ void PlayerUi::RenderToastOverlay(ImDrawList* draw, std::uint32_t width, float s
     const float padY = 10.0f * scale;
     const float boxW = ts.x + padX * 2.0f;
     const float boxH = ts.y + padY * 2.0f;
-    const float visSplitX = static_cast<float>(width) * 0.645f;
+    const float visSplitX = m_fullscreenStage ? static_cast<float>(width) : (static_cast<float>(width) * 0.645f);
     const float ease = 1.0f - (1.0f - m_toastAlpha) * (1.0f - m_toastAlpha);
-    const float yPos = -18.0f * scale + ease * 36.0f * scale;
+    const float yPos = (m_fullscreenStage ? 58.0f : -18.0f) * scale + ease * (m_fullscreenStage ? 6.0f : 36.0f) * scale;
     const ImVec2 min{ (visSplitX - boxW) * 0.5f, yPos };
     const ImVec2 max{ min.x + boxW, min.y + boxH };
 
@@ -1906,6 +2182,7 @@ void PlayerUi::UpdateAndRender(
     const M0OverlayContext& diagCtx,
     const Core::GamepadFrameState& pad,
     const KeyActions& keys,
+    const VideoSurfaceInfo& video,
     float deltaSeconds,
     std::uint32_t width,
     std::uint32_t height,
@@ -1913,6 +2190,21 @@ void PlayerUi::UpdateAndRender(
 {
     m_engine.UpdateAnalyzerForUi(deltaSeconds);
     const auto snap = m_engine.Snapshot();
+
+    // Auto-select video view whenever a new video track loads
+    if (snap.hasVideo)
+    {
+        if (snap.path != m_lastVideoPath)
+        {
+            m_lastVideoPath = snap.path;
+            m_preferVideoView = true;
+            m_stageFlash = 0.75f;
+        }
+    }
+    else
+    {
+        m_lastVideoPath.clear();
+    }
 
     if (snap.trackEndedSeq != m_lastTrackEndedSeq)
     {
@@ -1976,11 +2268,51 @@ void PlayerUi::UpdateAndRender(
         SavePlaylist(false);
     }
 
-    HandleGlobalInput(pad, keys, deltaSeconds);
+    // Wake cinema HUD on any controller/keyboard/pointer activity
+    const bool pointerMoved = diagCtx.pointerActive &&
+        (std::abs(diagCtx.pointerX - m_lastPointerX) > 2.0f || std::abs(diagCtx.pointerY - m_lastPointerY) > 2.0f);
+    if (diagCtx.pointerActive)
+    {
+        m_lastPointerX = diagCtx.pointerX;
+        m_lastPointerY = diagCtx.pointerY;
+    }
+    const bool anyInput =
+        pad.pressed != 0 ||
+        pad.repeatTriggers != 0 ||
+        std::abs(pad.rightStickFilteredX) > 0.05f ||
+        std::abs(pad.rightStickFilteredY) > 0.05f ||
+        keys.up || keys.down || keys.left || keys.right ||
+        keys.accept || keys.back || keys.playPause || keys.prevTrack || keys.nextTrack ||
+        keys.mute || keys.cycleTheme || keys.cycleVis || keys.selectVis >= 0 ||
+        keys.toggleFullscreen || keys.toggleEqOverlay || keys.openBrowser || keys.openPrefs ||
+        pointerMoved || diagCtx.pointerDown;
+
+    HandleGlobalInput(pad, keys, snap, deltaSeconds);
     if (m_modal == ModalKind::None)
-        HandleRegionInput(pad, keys, deltaSeconds);
+        HandleRegionInput(pad, keys, snap, deltaSeconds);
     else
         HandleModalInput(pad, keys);
+
+    // Smooth Fullscreen cinema expansion + auto-hiding HUD
+    const float fsTarget = m_fullscreenStage ? 1.0f : 0.0f;
+    m_fullscreenAnim += (fsTarget - m_fullscreenAnim) * std::min(1.0f, deltaSeconds * 11.0f);
+    if (std::abs(fsTarget - m_fullscreenAnim) < 0.002f)
+        m_fullscreenAnim = fsTarget;
+
+    if (m_fullscreenStage)
+    {
+        if (anyInput || m_modal != ModalKind::None || snap.state != Audio::PlaybackState::Playing)
+            m_fullscreenHudTimer = 3.8f;
+        else
+            m_fullscreenHudTimer = std::max(0.0f, m_fullscreenHudTimer - deltaSeconds);
+
+        const float hudTarget = (m_fullscreenHudTimer > 0.0f || m_modal != ModalKind::None) ? 1.0f : 0.0f;
+        m_fullscreenHudAlpha += (hudTarget - m_fullscreenHudAlpha) * std::min(1.0f, deltaSeconds * (hudTarget > 0.5f ? 9.0f : 3.0f));
+    }
+    else
+    {
+        m_fullscreenHudAlpha = 1.0f;
+    }
 
     if (m_modal == ModalKind::M0Diagnostics)
     {
@@ -1993,9 +2325,11 @@ void PlayerUi::UpdateAndRender(
     const float legendH = std::clamp(48.0f * uiScale, 38.0f, 58.0f);
     const float mainH = std::max(240.0f, h - legendH);
 
-    // 2/3 Left = Full-bleed borderless visualizer wallpaper stage
-    // 1/3 Right = Compact Winamp Deck (top) + Playlist (bottom)
-    const float splitX = std::round(w * 0.645f);
+    // Smoothly interpolate from 2/3 Left + 1/3 Right split -> 100% edge-to-edge Fullscreen cinema
+    const float normalSplitX = std::round(w * 0.645f);
+    const float splitX = normalSplitX + (w - normalSplitX) * m_fullscreenAnim;
+    const float stageH = mainH + (h - mainH) * m_fullscreenAnim;
+    const float dockW = w - normalSplitX;
     const float dockPad = 10.0f * uiScale;
     const float dockGap = 10.0f * uiScale;
 
@@ -2012,24 +2346,42 @@ void PlayerUi::UpdateAndRender(
     {
         ImDrawList* draw = ImGui::GetWindowDrawList();
 
-        // Left 2/3: Edge-to-edge borderless visualizer stage
-        RenderVisualizerCanvas(draw, { 0.0f, 0.0f }, { splitX, mainH }, snap, uiScale);
+        // Full-bleed Visualizer / Video stage (2/3 width normally, 100% width x height in Fullscreen!)
+        const float stageHudAlpha = m_fullscreenStage ? m_fullscreenHudAlpha : 1.0f;
+        RenderVisualizerCanvas(draw, { 0.0f, 0.0f }, { splitX, stageH }, snap, video, stageHudAlpha, uiScale);
 
-        // Subtle separator between full-bleed stage and right-hand hardware dock
-        const Theme& theme = ActiveTheme();
-        draw->AddRectFilled({ splitX, 0.0f }, { w, mainH }, theme.bgOuter.ToImU32(1.0f));
-        draw->AddLine({ splitX, 0.0f }, { splitX, mainH }, theme.bevelHi.ToImU32(0.45f), 1.5f);
+        // Right 1/3: Compact Winamp Deck (top) + Playlist (bottom) — slides cleanly off-screen during Fullscreen
+        if (m_fullscreenAnim < 0.995f)
+        {
+            const Theme& theme = ActiveTheme();
+            draw->AddRectFilled({ splitX, 0.0f }, { w, mainH }, theme.bgOuter.ToImU32(1.0f));
+            draw->AddLine({ splitX, 0.0f }, { splitX, mainH }, theme.bevelHi.ToImU32(0.45f), 1.5f);
 
-        // Right 1/3: Compact Winamp Deck (top) + Playlist (bottom)
-        const float dockX0 = splitX + dockPad;
-        const float dockX1 = w - dockPad;
-        const float deckH = std::clamp(mainH * 0.42f, 290.0f * uiScale, 360.0f * uiScale);
+            const float dockX0 = splitX + dockPad;
+            const float dockX1 = splitX + dockW - dockPad;
+            const float deckH = std::clamp(mainH * 0.42f, 290.0f * uiScale, 360.0f * uiScale);
 
-        RenderCompactDeck(draw, { dockX0, dockPad }, { dockX1, dockPad + deckH }, snap, uiScale);
-        RenderPlaylistDock(draw, { dockX0, dockPad + deckH + dockGap }, { dockX1, mainH - dockPad }, snap, uiScale);
+            draw->PushClipRect({ splitX, 0.0f }, { w, mainH }, true);
+            RenderCompactDeck(draw, { dockX0, dockPad }, { dockX1, dockPad + deckH }, snap, uiScale);
+            RenderPlaylistDock(draw, { dockX0, dockPad + deckH + dockGap }, { dockX1, mainH - dockPad }, snap, uiScale);
+            draw->PopClipRect();
+        }
 
         RenderActiveModal(diagCtx, pad, deltaSeconds, width, height, uiScale);
-        RenderLegendFooter(ImGui::GetForegroundDrawList(), { 0.0f, mainH }, { w, h }, uiScale);
+
+        // Bottom Xbox Legend Bar (always visible in split/modal; auto-slides off bottom in Fullscreen cinema!)
+        const float legendVis = (m_fullscreenStage && m_modal == ModalKind::None) ? m_fullscreenHudAlpha : 1.0f;
+        if (legendVis > 0.02f)
+        {
+            const float slideOffset = (1.0f - legendVis) * legendH;
+            RenderLegendFooter(
+                ImGui::GetForegroundDrawList(),
+                { 0.0f, mainH + slideOffset },
+                { w, h + slideOffset },
+                snap,
+                uiScale);
+        }
+
         RenderToastOverlay(ImGui::GetForegroundDrawList(), width, uiScale);
     }
     ImGui::End();

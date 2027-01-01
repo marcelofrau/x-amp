@@ -33,6 +33,13 @@ enum class ModalKind : std::uint8_t
     M0Diagnostics,
 };
 
+struct VideoSurfaceInfo
+{
+    std::uintptr_t textureId = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
 struct KeyActions
 {
     bool up = false;
@@ -48,6 +55,7 @@ struct KeyActions
     bool cycleTheme = false;
     bool cycleVis = false;
     int selectVis = -1; // 0..3
+    bool toggleFullscreen = false;
     bool toggleEqOverlay = false;
     bool cycleEqPreset = false;
     bool openBrowser = false;
@@ -72,6 +80,7 @@ public:
         const M0OverlayContext& diagCtx,
         const Core::GamepadFrameState& pad,
         const KeyActions& keys,
+        const VideoSurfaceInfo& video,
         float deltaSeconds,
         std::uint32_t width,
         std::uint32_t height,
@@ -92,22 +101,31 @@ private:
     void PlayPrev();
     void SeekByDelta(double deltaSec);
 
-    void HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyActions& keys, float dt);
-    void HandleRegionInput(const Core::GamepadFrameState& pad, const KeyActions& keys, float dt);
+    void HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyActions& keys, const Audio::PlaybackSnapshot& snap, float dt);
+    void HandleRegionInput(const Core::GamepadFrameState& pad, const KeyActions& keys, const Audio::PlaybackSnapshot& snap, float dt);
     void HandleModalInput(const Core::GamepadFrameState& pad, const KeyActions& keys);
 
     void CycleFocusRegion();
+    void ToggleFullscreenStage();
+    void CycleStageView(bool hasVideo, int direction);
     void OpenBrowserModal();
     void RefreshBrowserDir();
     void EnterBrowserSelected();
     void AddBrowserSelected();
     void CommitFolderScan(const std::string& folderPath, bool recursive);
 
-    void RenderVisualizerCanvas(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
+    void RenderVisualizerCanvas(
+        ImDrawList* draw,
+        ImVec2 min,
+        ImVec2 max,
+        const Audio::PlaybackSnapshot& snap,
+        const VideoSurfaceInfo& video,
+        float hudAlpha,
+        float scale);
     void RenderCompactDeck(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
     void RenderPlaylistDock(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
     void RenderEqualizerOverlay(std::uint32_t width, std::uint32_t height, float scale);
-    void RenderLegendFooter(ImDrawList* draw, ImVec2 min, ImVec2 max, float scale);
+    void RenderLegendFooter(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
     void RenderActiveModal(const M0OverlayContext& diagCtx, const Core::GamepadFrameState& pad, float dt, std::uint32_t width, std::uint32_t height, float scale);
     void RenderToastOverlay(ImDrawList* draw, std::uint32_t width, float scale);
 
@@ -145,6 +163,16 @@ private:
     float m_autosaveTimer = 0.0f;
     std::uint64_t m_lastTrackEndedSeq = 0;
     std::string m_lastShownAudioError;
+
+    // Fullscreen cinema & video stage state
+    bool m_fullscreenStage = false;
+    bool m_preferVideoView = true;
+    float m_fullscreenAnim = 0.0f;
+    float m_fullscreenHudTimer = 0.0f;
+    float m_fullscreenHudAlpha = 1.0f;
+    float m_lastPointerX = -1.0f;
+    float m_lastPointerY = -1.0f;
+    std::string m_lastVideoPath;
 
     // Toast banner & smooth UI animation state
     VisualFxState m_fx{};

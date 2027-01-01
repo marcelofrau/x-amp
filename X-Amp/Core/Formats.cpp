@@ -63,11 +63,23 @@ constexpr auto kFormats = std::to_array<FormatInfo>({
     { ".aa",   "AA",    FormatCategory::ModernLossy, false, true },
     { ".gsm",  "GSM",   FormatCategory::ModernLossy, false, true },
     { ".mka",  "MKA",   FormatCategory::ModernLossy, false, true },
-    { ".webm", "WEBM",  FormatCategory::ModernLossy, false, true },
-    { ".mp4",  "MP4",   FormatCategory::ModernLossy, false, true },
-    { ".mkv",  "MKV",   FormatCategory::ModernLossy, false, true },
-    { ".asf",  "ASF",   FormatCategory::ModernLossy, false, true },
-    { ".3gp",  "3GP",   FormatCategory::ModernLossy, false, true },
+
+    // ===================== VIDEO CONTAINERS (FFmpeg Audio + Video) =====================
+    { ".mp4",  "MP4",   FormatCategory::Video, false, true },
+    { ".mkv",  "MKV",   FormatCategory::Video, false, true },
+    { ".webm", "WEBM",  FormatCategory::Video, false, true },
+    { ".avi",  "AVI",   FormatCategory::Video, false, true },
+    { ".mov",  "MOV",   FormatCategory::Video, false, true },
+    { ".wmv",  "WMV",   FormatCategory::Video, false, true },
+    { ".m4v",  "M4V",   FormatCategory::Video, false, true },
+    { ".flv",  "FLV",   FormatCategory::Video, false, true },
+    { ".ts",   "TS",    FormatCategory::Video, false, true },
+    { ".m2ts", "M2TS",  FormatCategory::Video, false, true },
+    { ".mpg",  "MPG",   FormatCategory::Video, false, true },
+    { ".mpeg", "MPEG",  FormatCategory::Video, false, true },
+    { ".ogv",  "OGV",   FormatCategory::Video, false, true },
+    { ".asf",  "ASF",   FormatCategory::Video, false, true },
+    { ".3gp",  "3GP",   FormatCategory::Video, false, true },
 
     // ===================== VINTAGE / LEGACY AUDIO =====================
     { ".au",   "AU",   FormatCategory::VintageAudio, false, true },
@@ -297,6 +309,12 @@ bool IsDecodableFormat(std::string_view pathOrName) noexcept
     return info.has_value() && info->availableInM1;
 }
 
+bool IsVideoFormat(std::string_view pathOrName) noexcept
+{
+    const auto info = LookupFormat(pathOrName);
+    return info.has_value() && info->category == FormatCategory::Video;
+}
+
 std::string BadgeForFormat(std::string_view pathOrName)
 {
     if (const auto info = LookupFormat(pathOrName))
@@ -328,6 +346,7 @@ const char* CategoryLabel(FormatCategory category) noexcept
     case FormatCategory::RetroAdlib:     return "AdLib / OPL";
     case FormatCategory::RetroC64:       return "C64 SID";
     case FormatCategory::Midi:           return "MIDI";
+    case FormatCategory::Video:          return "Video";
     }
     return "Audio";
 }

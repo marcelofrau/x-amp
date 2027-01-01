@@ -102,6 +102,7 @@ set(ffmpeg_dlls
     "${XAMP_FFMPEG_X64}/avformat-62.dll"
     "${XAMP_FFMPEG_X64}/avutil-60.dll"
     "${XAMP_FFMPEG_X64}/swresample-6.dll"
+    "${XAMP_FFMPEG_X64}/swscale-9.dll"
 )
 
 target_sources(X-Amp PRIVATE ${visual_assets} ${font_assets} ${ffmpeg_dlls})
@@ -140,6 +141,7 @@ target_link_libraries(X-Amp PRIVATE
     "${XAMP_FFMPEG_X64}/avformat.lib"
     "${XAMP_FFMPEG_X64}/avutil.lib"
     "${XAMP_FFMPEG_X64}/swresample.lib"
+    "${XAMP_FFMPEG_X64}/swscale.lib"
     d3d12
     d3dcompiler
     dxgi

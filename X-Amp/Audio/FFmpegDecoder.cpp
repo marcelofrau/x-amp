@@ -16,8 +16,10 @@ extern "C" {
 #include <libavutil/error.h>
 #include <libavutil/mem.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixfmt.h>
 #include <libavutil/version.h>
 #include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
 }
 #pragma warning(pop)
 
@@ -137,41 +139,88 @@ std::string UpperBadge(const char* name)
     return out;
 }
 
+void ComputeScaledVideoSize(int srcW, int srcH, int maxW, int maxH, int& outW, int& outH)
+{
+    if (srcW <= 0 || srcH <= 0)
+    {
+        outW = 0;
+        outH = 0;
+        return;
+    }
+
+    double scale = 1.0;
+    if (srcW > maxW)
+        scale = std::min(scale, static_cast<double>(maxW) / static_cast<double>(srcW));
+    if (srcH > maxH)
+        scale = std::min(scale, static_cast<double>(maxH) / static_cast<double>(srcH));
+
+    outW = std::max(2, static_cast<int>(std::lround(srcW * scale)) & ~1);
+    outH = std::max(2, static_cast<int>(std::lround(srcH * scale)) & ~1);
+}
+
 void FillMetadataFromContext(
     AVFormatContext* fmtCtx,
-    AVStream* stream,
-    const AVCodec* codec,
+    AVStream* audioStream,
+    const AVCodec* audioCodec,
+    AVStream* videoStream,
+    const AVCodec* videoCodec,
     std::string_view path,
     TrackMetadata& meta)
 {
     meta.valid = true;
+    meta.hasAudio = (audioStream != nullptr);
+    meta.hasVideo = (videoStream != nullptr);
+
     meta.codec = Core::BadgeForFormat(path);
-    if (meta.codec == "AUD" && codec && codec->name)
-        meta.codec = UpperBadge(codec->name);
+    if (meta.codec == "AUD")
+    {
+        if (videoCodec && videoCodec->name)
+            meta.codec = UpperBadge(videoCodec->name);
+        else if (audioCodec && audioCodec->name)
+            meta.codec = UpperBadge(audioCodec->name);
+    }
 
     if (fmtCtx->duration > 0 && fmtCtx->duration != AV_NOPTS_VALUE)
         meta.durationSec = static_cast<double>(fmtCtx->duration) / static_cast<double>(AV_TIME_BASE);
-    else if (stream && stream->duration > 0 && stream->duration != AV_NOPTS_VALUE)
-        meta.durationSec = static_cast<double>(stream->duration) * av_q2d(stream->time_base);
+    else if (audioStream && audioStream->duration > 0 && audioStream->duration != AV_NOPTS_VALUE)
+        meta.durationSec = static_cast<double>(audioStream->duration) * av_q2d(audioStream->time_base);
+    else if (videoStream && videoStream->duration > 0 && videoStream->duration != AV_NOPTS_VALUE)
+        meta.durationSec = static_cast<double>(videoStream->duration) * av_q2d(videoStream->time_base);
 
-    if (stream && stream->codecpar)
+    if (audioStream && audioStream->codecpar)
     {
-        if (stream->codecpar->sample_rate > 0)
-            meta.sampleRate = static_cast<std::uint32_t>(stream->codecpar->sample_rate);
-        if (stream->codecpar->ch_layout.nb_channels > 0)
-            meta.channels = static_cast<std::uint32_t>(stream->codecpar->ch_layout.nb_channels);
-        if (stream->codecpar->bit_rate > 0)
-            meta.bitrateKbps = static_cast<std::uint32_t>(stream->codecpar->bit_rate / 1000);
+        if (audioStream->codecpar->sample_rate > 0)
+            meta.sampleRate = static_cast<std::uint32_t>(audioStream->codecpar->sample_rate);
+        if (audioStream->codecpar->ch_layout.nb_channels > 0)
+            meta.channels = static_cast<std::uint32_t>(audioStream->codecpar->ch_layout.nb_channels);
+        if (audioStream->codecpar->bit_rate > 0)
+            meta.bitrateKbps = static_cast<std::uint32_t>(audioStream->codecpar->bit_rate / 1000);
     }
+
+    if (videoStream && videoStream->codecpar)
+    {
+        if (videoStream->codecpar->width > 0)
+            meta.videoWidth = static_cast<std::uint32_t>(videoStream->codecpar->width);
+        if (videoStream->codecpar->height > 0)
+            meta.videoHeight = static_cast<std::uint32_t>(videoStream->codecpar->height);
+        if (videoCodec && videoCodec->name)
+            meta.videoCodec = UpperBadge(videoCodec->name);
+    }
+
     if (meta.bitrateKbps == 0 && fmtCtx->bit_rate > 0)
         meta.bitrateKbps = static_cast<std::uint32_t>(fmtCtx->bit_rate / 1000);
 
     const auto readTag = [&](const char* key) -> std::string {
         if (AVDictionaryEntry* e = av_dict_get(fmtCtx->metadata, key, nullptr, 0))
             if (e->value && *e->value) return e->value;
-        if (stream && stream->metadata)
+        if (audioStream && audioStream->metadata)
         {
-            if (AVDictionaryEntry* e = av_dict_get(stream->metadata, key, nullptr, 0))
+            if (AVDictionaryEntry* e = av_dict_get(audioStream->metadata, key, nullptr, 0))
+                if (e->value && *e->value) return e->value;
+        }
+        if (videoStream && videoStream->metadata)
+        {
+            if (AVDictionaryEntry* e = av_dict_get(videoStream->metadata, key, nullptr, 0))
                 if (e->value && *e->value) return e->value;
         }
         return {};
@@ -196,7 +245,8 @@ void FFmpegDecoder::LogVersionOnce()
             std::string("loaded FFmpeg ") + av_version_info() +
             " (avformat=" + std::to_string(avformat_version()) +
             " avcodec=" + std::to_string(avcodec_version()) +
-            " swresample=" + std::to_string(swresample_version()) + ")");
+            " swresample=" + std::to_string(swresample_version()) +
+            " swscale=" + std::to_string(swscale_version()) + ")");
     }
 }
 
@@ -207,7 +257,7 @@ TrackMetadata FFmpegDecoder::ProbeMetadata(std::string_view utf8Path)
 
     FFmpegDecoder probe;
     std::string err;
-    if (!probe.Open(utf8Path, &err))
+    if (!probe.Open(utf8Path, &err, false))
     {
         meta.valid = false;
         meta.errorMessage = err;
@@ -218,7 +268,7 @@ TrackMetadata FFmpegDecoder::ProbeMetadata(std::string_view utf8Path)
     return meta;
 }
 
-bool FFmpegDecoder::Open(std::string_view utf8Path, std::string* outError)
+bool FFmpegDecoder::Open(std::string_view utf8Path, std::string* outError, bool openVideoDecoder)
 {
     LogVersionOnce();
     Close();
@@ -284,72 +334,137 @@ bool FFmpegDecoder::Open(std::string_view utf8Path, std::string* outError)
         return false;
     }
 
-    const AVCodec* decoder = nullptr;
-    m_streamIndex = av_find_best_stream(m_fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, &decoder, 0);
-    if (m_streamIndex < 0 || !decoder)
+    // Locate best audio stream (optional if file is video-only)
+    const AVCodec* audioDecoder = nullptr;
+    m_audioStreamIndex = av_find_best_stream(m_fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, &audioDecoder, 0);
+    if (m_audioStreamIndex < 0 || !audioDecoder)
     {
-        const std::string err = "No supported audio stream found";
-        Close();
-        if (outError) *outError = err;
-        return false;
+        m_audioStreamIndex = -1;
+        audioDecoder = nullptr;
     }
 
-    AVStream* stream = m_fmtCtx->streams[m_streamIndex];
-    m_codecCtx = avcodec_alloc_context3(decoder);
-    if (!m_codecCtx)
+    // Locate best real video stream (skip embedded album art AV_DISPOSITION_ATTACHED_PIC!)
+    const AVCodec* videoDecoder = nullptr;
+    m_videoStreamIndex = av_find_best_stream(m_fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, &videoDecoder, 0);
+    if (m_videoStreamIndex >= 0 && videoDecoder)
     {
-        Close();
-        if (outError) *outError = "avcodec_alloc_context3 failed";
-        return false;
+        AVStream* vs = m_fmtCtx->streams[m_videoStreamIndex];
+        if ((vs->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0)
+        {
+            m_videoStreamIndex = -1;
+            videoDecoder = nullptr;
+        }
     }
-
-    ret = avcodec_parameters_to_context(m_codecCtx, stream->codecpar);
-    if (ret < 0)
-    {
-        const std::string err = "Codec params failed: " + AvErrorString(ret);
-        Close();
-        if (outError) *outError = err;
-        return false;
-    }
-
-    ret = avcodec_open2(m_codecCtx, decoder, nullptr);
-    if (ret < 0)
-    {
-        const std::string err = "Codec open failed: " + AvErrorString(ret);
-        Close();
-        if (outError) *outError = err;
-        return false;
-    }
-
-    AVChannelLayout outLayout = AV_CHANNEL_LAYOUT_STEREO;
-    AVChannelLayout inLayout{};
-    if (m_codecCtx->ch_layout.nb_channels > 0)
-        av_channel_layout_copy(&inLayout, &m_codecCtx->ch_layout);
     else
-        av_channel_layout_default(&inLayout, 2);
-
-    ret = swr_alloc_set_opts2(
-        &m_swrCtx,
-        &outLayout,
-        AV_SAMPLE_FMT_FLTP,
-        kTargetSampleRate,
-        &inLayout,
-        m_codecCtx->sample_fmt,
-        m_codecCtx->sample_rate > 0 ? m_codecCtx->sample_rate : kTargetSampleRate,
-        0,
-        nullptr);
-    av_channel_layout_uninit(&inLayout);
-    if (ret < 0 || !m_swrCtx || swr_init(m_swrCtx) < 0)
     {
-        const std::string err = "SwrContext init failed";
+        m_videoStreamIndex = -1;
+        videoDecoder = nullptr;
+    }
+
+    if (m_audioStreamIndex < 0 && m_videoStreamIndex < 0)
+    {
+        const std::string err = "No supported audio or video stream found";
+        Close();
+        if (outError) *outError = err;
+        return false;
+    }
+
+    AVStream* audioStream = m_audioStreamIndex >= 0 ? m_fmtCtx->streams[m_audioStreamIndex] : nullptr;
+    AVStream* videoStream = m_videoStreamIndex >= 0 ? m_fmtCtx->streams[m_videoStreamIndex] : nullptr;
+
+    // Open audio decoder + swresample if audio stream present
+    if (audioStream && audioDecoder)
+    {
+        m_audioCodecCtx = avcodec_alloc_context3(audioDecoder);
+        if (!m_audioCodecCtx)
+        {
+            Close();
+            if (outError) *outError = "avcodec_alloc_context3 (audio) failed";
+            return false;
+        }
+
+        ret = avcodec_parameters_to_context(m_audioCodecCtx, audioStream->codecpar);
+        if (ret < 0)
+        {
+            const std::string err = "Audio codec params failed: " + AvErrorString(ret);
+            Close();
+            if (outError) *outError = err;
+            return false;
+        }
+
+        ret = avcodec_open2(m_audioCodecCtx, audioDecoder, nullptr);
+        if (ret < 0)
+        {
+            const std::string err = "Audio codec open failed: " + AvErrorString(ret);
+            Close();
+            if (outError) *outError = err;
+            return false;
+        }
+
+        AVChannelLayout outLayout = AV_CHANNEL_LAYOUT_STEREO;
+        AVChannelLayout inLayout{};
+        if (m_audioCodecCtx->ch_layout.nb_channels > 0)
+            av_channel_layout_copy(&inLayout, &m_audioCodecCtx->ch_layout);
+        else
+            av_channel_layout_default(&inLayout, 2);
+
+        ret = swr_alloc_set_opts2(
+            &m_swrCtx,
+            &outLayout,
+            AV_SAMPLE_FMT_FLTP,
+            kTargetSampleRate,
+            &inLayout,
+            m_audioCodecCtx->sample_fmt,
+            m_audioCodecCtx->sample_rate > 0 ? m_audioCodecCtx->sample_rate : kTargetSampleRate,
+            0,
+            nullptr);
+        av_channel_layout_uninit(&inLayout);
+        if (ret < 0 || !m_swrCtx || swr_init(m_swrCtx) < 0)
+        {
+            const std::string err = "SwrContext init failed";
+            Close();
+            if (outError) *outError = err;
+            return false;
+        }
+    }
+
+    // Open video decoder if video stream present (and requested)
+    if (videoStream && videoDecoder && openVideoDecoder)
+    {
+        m_videoCodecCtx = avcodec_alloc_context3(videoDecoder);
+        if (m_videoCodecCtx)
+        {
+            m_videoCodecCtx->thread_count = 0; // auto multi-thread across Xbox Zen 2 / PC cores
+            if (avcodec_parameters_to_context(m_videoCodecCtx, videoStream->codecpar) < 0 ||
+                avcodec_open2(m_videoCodecCtx, videoDecoder, nullptr) < 0)
+            {
+                Platform::Logger::Warn("ffmpeg", "video codec open failed; continuing audio-only if available");
+                avcodec_free_context(&m_videoCodecCtx);
+                m_videoStreamIndex = -1;
+                videoStream = nullptr;
+                videoDecoder = nullptr;
+            }
+        }
+        else
+        {
+            m_videoStreamIndex = -1;
+            videoStream = nullptr;
+            videoDecoder = nullptr;
+        }
+    }
+
+    if (!m_audioCodecCtx && !m_videoCodecCtx && openVideoDecoder)
+    {
+        const std::string err = "Failed to open audio or video decoder";
         Close();
         if (outError) *outError = err;
         return false;
     }
 
     m_packet = av_packet_alloc();
-    m_frame = av_frame_alloc();
-    if (!m_packet || !m_frame)
+    m_audioFrame = av_frame_alloc();
+    m_videoFrame = av_frame_alloc();
+    if (!m_packet || !m_audioFrame || !m_videoFrame)
     {
         Close();
         if (outError) *outError = "Failed to allocate AVPacket/AVFrame";
@@ -357,20 +472,32 @@ bool FFmpegDecoder::Open(std::string_view utf8Path, std::string* outError)
     }
 
     m_meta = {};
-    FillMetadataFromContext(m_fmtCtx, stream, decoder, utf8Path, m_meta);
+    FillMetadataFromContext(m_fmtCtx, audioStream, audioDecoder, videoStream, videoDecoder, utf8Path, m_meta);
     m_pendingL.clear();
     m_pendingR.clear();
     m_pendingOffset = 0;
-    m_eofReached = false;
+    m_videoQueue.clear();
+    m_lastVideoPtsSec = 0.0;
+    m_firstVideoEmitted = false;
+    m_demuxEof = false;
+    m_audioEof = (m_audioCodecCtx == nullptr);
+    m_videoEof = (m_videoCodecCtx == nullptr);
     return true;
 }
 
 void FFmpegDecoder::Close()
 {
-    if (m_frame) av_frame_free(&m_frame);
+    if (m_videoFrame) av_frame_free(&m_videoFrame);
+    if (m_audioFrame) av_frame_free(&m_audioFrame);
     if (m_packet) av_packet_free(&m_packet);
+    if (m_swsCtx)
+    {
+        sws_freeContext(m_swsCtx);
+        m_swsCtx = nullptr;
+    }
     if (m_swrCtx) swr_free(&m_swrCtx);
-    if (m_codecCtx) avcodec_free_context(&m_codecCtx);
+    if (m_videoCodecCtx) avcodec_free_context(&m_videoCodecCtx);
+    if (m_audioCodecCtx) avcodec_free_context(&m_audioCodecCtx);
     if (m_fmtCtx) avformat_close_input(&m_fmtCtx);
     if (m_avioCtx)
     {
@@ -379,47 +506,102 @@ void FFmpegDecoder::Close()
     }
     delete m_fileHandle;
     m_fileHandle = nullptr;
-    m_streamIndex = -1;
+    m_audioStreamIndex = -1;
+    m_videoStreamIndex = -1;
+    m_swsSrcW = 0;
+    m_swsSrcH = 0;
+    m_swsSrcFmt = -1;
+    m_videoOutW = 0;
+    m_videoOutH = 0;
     m_pendingL.clear();
     m_pendingR.clear();
     m_pendingOffset = 0;
-    m_eofReached = false;
+    m_videoQueue.clear();
+    m_lastVideoPtsSec = 0.0;
+    m_firstVideoEmitted = false;
+    m_demuxEof = false;
+    m_audioEof = false;
+    m_videoEof = false;
 }
 
 bool FFmpegDecoder::SeekSeconds(double seconds)
 {
-    if (!m_fmtCtx || !m_codecCtx || m_streamIndex < 0)
+    if (!m_fmtCtx || !IsOpen())
         return false;
 
     const double clamped = std::max(0.0, seconds);
     const std::int64_t targetTs = static_cast<std::int64_t>(clamped * static_cast<double>(AV_TIME_BASE));
-    const int ret = avformat_seek_file(m_fmtCtx, -1, INT64_MIN, targetTs, targetTs, 0);
+    const int ret = avformat_seek_file(m_fmtCtx, -1, INT64_MIN, targetTs, targetTs, AVSEEK_FLAG_BACKWARD);
     if (ret < 0)
         return false;
 
-    avcodec_flush_buffers(m_codecCtx);
+    if (m_audioCodecCtx) avcodec_flush_buffers(m_audioCodecCtx);
+    if (m_videoCodecCtx) avcodec_flush_buffers(m_videoCodecCtx);
     m_pendingL.clear();
     m_pendingR.clear();
     m_pendingOffset = 0;
-    m_eofReached = false;
+    m_videoQueue.clear();
+    m_lastVideoPtsSec = clamped;
+    m_firstVideoEmitted = false;
+    m_demuxEof = false;
+    m_audioEof = (m_audioCodecCtx == nullptr);
+    m_videoEof = (m_videoCodecCtx == nullptr);
     return true;
 }
 
-bool FFmpegDecoder::DecodeNextPacketIntoBuffer(bool& outEof)
+bool FFmpegDecoder::EnsureSwsContext(int srcW, int srcH, int srcPixFmt)
 {
-    outEof = false;
-    if (!m_fmtCtx || !m_codecCtx || !m_swrCtx)
-    {
-        outEof = true;
+    if (srcW <= 0 || srcH <= 0 || srcPixFmt < 0)
         return false;
+
+    if (m_swsCtx && m_swsSrcW == srcW && m_swsSrcH == srcH && m_swsSrcFmt == srcPixFmt)
+        return true;
+
+    if (m_swsCtx)
+    {
+        sws_freeContext(m_swsCtx);
+        m_swsCtx = nullptr;
     }
+
+    int outW = 0;
+    int outH = 0;
+    ComputeScaledVideoSize(srcW, srcH, kMaxVideoWidth, kMaxVideoHeight, outW, outH);
+    if (outW <= 0 || outH <= 0)
+        return false;
+
+    m_swsCtx = sws_getContext(
+        srcW,
+        srcH,
+        static_cast<AVPixelFormat>(srcPixFmt),
+        outW,
+        outH,
+        AV_PIX_FMT_RGBA,
+        SWS_BILINEAR,
+        nullptr,
+        nullptr,
+        nullptr);
+    if (!m_swsCtx)
+        return false;
+
+    m_swsSrcW = srcW;
+    m_swsSrcH = srcH;
+    m_swsSrcFmt = srcPixFmt;
+    m_videoOutW = outW;
+    m_videoOutH = outH;
+    return true;
+}
+
+void FFmpegDecoder::DrainAudioFrames()
+{
+    if (!m_audioCodecCtx || !m_swrCtx || m_audioEof)
+        return;
 
     while (true)
     {
-        int ret = avcodec_receive_frame(m_codecCtx, m_frame);
+        const int ret = avcodec_receive_frame(m_audioCodecCtx, m_audioFrame);
         if (ret == 0)
         {
-            const int maxOut = swr_get_out_samples(m_swrCtx, m_frame->nb_samples) + 32;
+            const int maxOut = swr_get_out_samples(m_swrCtx, m_audioFrame->nb_samples) + 32;
             const std::size_t oldSize = m_pendingL.size();
             m_pendingL.resize(oldSize + static_cast<std::size_t>(maxOut));
             m_pendingR.resize(oldSize + static_cast<std::size_t>(maxOut));
@@ -432,69 +614,136 @@ bool FFmpegDecoder::DecodeNextPacketIntoBuffer(bool& outEof)
                 m_swrCtx,
                 outPlanes,
                 maxOut,
-                const_cast<const std::uint8_t**>(m_frame->extended_data),
-                m_frame->nb_samples);
-            av_frame_unref(m_frame);
+                const_cast<const std::uint8_t**>(m_audioFrame->extended_data),
+                m_audioFrame->nb_samples);
+            av_frame_unref(m_audioFrame);
 
             if (converted > 0)
             {
                 m_pendingL.resize(oldSize + static_cast<std::size_t>(converted));
                 m_pendingR.resize(oldSize + static_cast<std::size_t>(converted));
-                return true;
             }
-            m_pendingL.resize(oldSize);
-            m_pendingR.resize(oldSize);
+            else
+            {
+                m_pendingL.resize(oldSize);
+                m_pendingR.resize(oldSize);
+            }
             continue;
         }
 
         if (ret == AVERROR_EOF)
-        {
-            m_eofReached = true;
-            outEof = true;
-            return false;
-        }
-
-        if (ret != AVERROR(EAGAIN))
-        {
-            m_eofReached = true;
-            outEof = true;
-            return false;
-        }
-
-        if (m_eofReached)
-        {
-            outEof = true;
-            return false;
-        }
-
-        while (true)
-        {
-            ret = av_read_frame(m_fmtCtx, m_packet);
-            if (ret == AVERROR_EOF)
-            {
-                avcodec_send_packet(m_codecCtx, nullptr);
-                break;
-            }
-            if (ret < 0)
-            {
-                m_eofReached = true;
-                outEof = true;
-                return false;
-            }
-            if (m_packet->stream_index == m_streamIndex)
-            {
-                avcodec_send_packet(m_codecCtx, m_packet);
-                av_packet_unref(m_packet);
-                break;
-            }
-            av_packet_unref(m_packet);
-        }
+            m_audioEof = true;
+        break;
     }
+}
+
+void FFmpegDecoder::DrainVideoFrames()
+{
+    if (!m_videoCodecCtx || m_videoStreamIndex < 0 || m_videoEof)
+        return;
+
+    AVStream* videoStream = m_fmtCtx->streams[m_videoStreamIndex];
+    const double timeBase = av_q2d(videoStream->time_base);
+
+    while (true)
+    {
+        const int ret = avcodec_receive_frame(m_videoCodecCtx, m_videoFrame);
+        if (ret == 0)
+        {
+            double ptsSec = m_lastVideoPtsSec;
+            const std::int64_t ts = m_videoFrame->best_effort_timestamp;
+            if (ts != AV_NOPTS_VALUE)
+                ptsSec = static_cast<double>(ts) * timeBase;
+            else
+                ptsSec += (1.0 / 30.0);
+            m_lastVideoPtsSec = ptsSec;
+
+            if (EnsureSwsContext(m_videoFrame->width, m_videoFrame->height, m_videoFrame->format))
+            {
+                DecodedVideoFrame out{};
+                out.ptsSec = ptsSec;
+                out.width = static_cast<std::uint32_t>(m_videoOutW);
+                out.height = static_cast<std::uint32_t>(m_videoOutH);
+                const std::size_t rowBytes = static_cast<std::size_t>(m_videoOutW) * 4u;
+                out.rgba.resize(rowBytes * static_cast<std::size_t>(m_videoOutH));
+
+                std::uint8_t* dstData[4] = { out.rgba.data(), nullptr, nullptr, nullptr };
+                int dstLinesize[4] = { static_cast<int>(rowBytes), 0, 0, 0 };
+                sws_scale(
+                    m_swsCtx,
+                    m_videoFrame->data,
+                    m_videoFrame->linesize,
+                    0,
+                    m_videoFrame->height,
+                    dstData,
+                    dstLinesize);
+
+                if (m_videoQueue.size() >= kMaxQueuedVideoFrames)
+                    m_videoQueue.pop_front();
+                m_videoQueue.push_back(std::move(out));
+            }
+
+            av_frame_unref(m_videoFrame);
+            continue;
+        }
+
+        if (ret == AVERROR_EOF)
+            m_videoEof = true;
+        break;
+    }
+}
+
+bool FFmpegDecoder::ReadAndDispatchOnePacket()
+{
+    if (!m_fmtCtx || m_demuxEof)
+        return false;
+
+    const int ret = av_read_frame(m_fmtCtx, m_packet);
+    if (ret == AVERROR_EOF)
+    {
+        m_demuxEof = true;
+        if (m_audioCodecCtx) avcodec_send_packet(m_audioCodecCtx, nullptr);
+        if (m_videoCodecCtx) avcodec_send_packet(m_videoCodecCtx, nullptr);
+        DrainAudioFrames();
+        DrainVideoFrames();
+        return false;
+    }
+    if (ret < 0)
+    {
+        m_demuxEof = true;
+        m_audioEof = true;
+        m_videoEof = true;
+        return false;
+    }
+
+    if (m_packet->stream_index == m_audioStreamIndex && m_audioCodecCtx)
+    {
+        avcodec_send_packet(m_audioCodecCtx, m_packet);
+        av_packet_unref(m_packet);
+        DrainAudioFrames();
+    }
+    else if (m_packet->stream_index == m_videoStreamIndex && m_videoCodecCtx)
+    {
+        avcodec_send_packet(m_videoCodecCtx, m_packet);
+        av_packet_unref(m_packet);
+        DrainVideoFrames();
+    }
+    else
+    {
+        av_packet_unref(m_packet);
+    }
+    return true;
 }
 
 std::size_t FFmpegDecoder::DecodeFrames(float* outL, float* outR, std::size_t maxFrames, bool& outEof)
 {
     outEof = false;
+    if (!m_audioCodecCtx)
+    {
+        outEof = true;
+        return 0;
+    }
+
     std::size_t written = 0;
 
     while (written < maxFrames)
@@ -504,10 +753,21 @@ std::size_t FFmpegDecoder::DecodeFrames(float* outL, float* outR, std::size_t ma
             m_pendingL.clear();
             m_pendingR.clear();
             m_pendingOffset = 0;
-            bool eof = false;
-            if (!DecodeNextPacketIntoBuffer(eof))
+
+            DrainAudioFrames();
+            while (m_pendingL.empty() && !m_audioEof)
             {
-                outEof = eof;
+                if (!ReadAndDispatchOnePacket())
+                {
+                    DrainAudioFrames();
+                    if (m_demuxEof)
+                        break;
+                }
+            }
+
+            if (m_pendingL.empty())
+            {
+                outEof = m_audioEof || m_demuxEof;
                 break;
             }
         }
@@ -521,5 +781,60 @@ std::size_t FFmpegDecoder::DecodeFrames(float* outL, float* outR, std::size_t ma
     }
 
     return written;
+}
+
+bool FFmpegDecoder::PumpVideoUntilPts(double targetPtsSec, bool& outEof)
+{
+    outEof = false;
+    if (!m_videoCodecCtx)
+    {
+        outEof = true;
+        return false;
+    }
+
+    int guard = 0;
+    while (!m_videoEof && guard < 128)
+    {
+        if (!m_videoQueue.empty() && (m_videoQueue.back().ptsSec >= targetPtsSec || m_videoQueue.size() >= 4))
+            break;
+        if (!ReadAndDispatchOnePacket())
+        {
+            DrainVideoFrames();
+            if (m_demuxEof)
+                break;
+        }
+        ++guard;
+    }
+
+    outEof = (m_videoEof || m_demuxEof) && m_videoQueue.empty();
+    return !m_videoQueue.empty();
+}
+
+bool FFmpegDecoder::PopVideoFrameForPts(double masterPtsSec, DecodedVideoFrame& outFrame)
+{
+    if (m_videoQueue.empty())
+        return false;
+
+    bool popped = false;
+    constexpr double kLeadSec = 0.016;
+
+    // Emit the very first frame immediately even if slightly ahead of masterPtsSec so playback/pause never starts black.
+    if (!m_firstVideoEmitted && m_videoQueue.front().ptsSec <= masterPtsSec + 0.50)
+    {
+        outFrame = std::move(m_videoQueue.front());
+        m_videoQueue.pop_front();
+        m_firstVideoEmitted = true;
+        popped = true;
+    }
+
+    while (!m_videoQueue.empty() && m_videoQueue.front().ptsSec <= masterPtsSec + kLeadSec)
+    {
+        outFrame = std::move(m_videoQueue.front());
+        m_videoQueue.pop_front();
+        m_firstVideoEmitted = true;
+        popped = true;
+    }
+
+    return popped;
 }
 }

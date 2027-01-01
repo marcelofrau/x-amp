@@ -36,6 +36,17 @@ public:
 
     void SetClearColor(float r, float g, float b, float a = 1.0f) noexcept;
 
+    // Zero-stall pipelined RGBA8 video frame upload (returns ImTextureID handle or 0).
+    [[nodiscard]] std::uintptr_t UpdateVideoFrame(
+        const std::uint8_t* rgbaPixels,
+        std::uint32_t width,
+        std::uint32_t height,
+        std::uint32_t strideBytes);
+    void ClearVideoTexture();
+    [[nodiscard]] std::uintptr_t VideoTextureId() const noexcept { return m_videoTextureId; }
+    [[nodiscard]] std::uint32_t VideoWidth() const noexcept { return m_videoWidth; }
+    [[nodiscard]] std::uint32_t VideoHeight() const noexcept { return m_videoHeight; }
+
     [[nodiscard]] bool IsInitialized() const noexcept { return m_device != nullptr && m_imguiBackendInitialized; }
     [[nodiscard]] std::uint32_t Width() const noexcept { return m_width; }
     [[nodiscard]] std::uint32_t Height() const noexcept { return m_height; }
@@ -50,6 +61,10 @@ private:
     {
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
         Microsoft::WRL::ComPtr<ID3D12Resource> target;
+        Microsoft::WRL::ComPtr<ID3D12Resource> videoUpload;
+        std::uint64_t videoUploadSize = 0;
+        bool hasPendingVideoCopy = false;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT videoFootprint{};
         D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
         std::uint64_t fenceValue = 0;
     };
@@ -58,6 +73,8 @@ private:
     void CreateWindowResources(const winrt::Windows::UI::Core::CoreWindow& window);
     void CreateRenderTargets();
     void ReleaseRenderTargets();
+    void ReleaseVideoResources();
+    bool EnsureVideoTexture(std::uint32_t width, std::uint32_t height);
     void WaitForFence(std::uint64_t value);
 
     winrt::Windows::UI::Core::CoreWindow m_window{ nullptr };
@@ -69,6 +86,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_srvHeap;
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> m_commandList;
     Microsoft::WRL::ComPtr<ID3D12Fence> m_fence;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_videoTexture;
+    D3D12_RESOURCE_STATES m_videoTexState = D3D12_RESOURCE_STATE_COMMON;
+    std::uint32_t m_srvIncrement = 0;
+    std::uint32_t m_videoWidth = 0;
+    std::uint32_t m_videoHeight = 0;
+    std::uintptr_t m_videoTextureId = 0;
     std::array<FrameResources, kFrameCount> m_frames{};
     HANDLE m_fenceEvent = nullptr;
     std::uint64_t m_nextFenceValue = 1;
