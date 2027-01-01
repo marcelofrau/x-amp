@@ -1,58 +1,120 @@
-# X-Amp v2 - Implementation Plan
+# X-Amp
 
-![X-Amp social preview](docs/social-preview.jpg)
+**A music and video player for your Xbox, in the spirit of Winamp.** It is made for the sofa: everything is done with the controller, and the music fills the TV with visualizers.
 
-**Status:** The native C++20 UWP x64 scaffold builds and installs in Xbox Developer Mode. Playback and the player UI are still planned. The rewrite targets feature parity with sibling `tui-amp` (commit `69475d3`) on Xbox and Windows.
+![X-Amp playing music with the Clearwater visualizer](docs/screenshots/player.jpg)
 
-## Build and Deploy
+> X-Amp is in testing. It runs on Xbox Series X|S in **Developer Mode** and on **Windows 10/11** PCs (x64).
+
+**[Download the latest version](https://github.com/marcelofrau/x-amp/releases)**
+
+## What it does
+
+- **Plays your music and videos** from USB drives and the console's own storage.
+- **56 visualizers** that move to the sound, with favorites and automatic switching.
+- **Winamp skins:** 30 are included, and you can add your own `.wsz` files. There are six built-in themes too.
+- **10-band equalizer** with presets.
+- **Playlists** that are remembered, along with where you stopped.
+- **Subtitles and audio tracks** for videos.
+- **Lets the console rest:** the screen stays on while something plays. Pause or stop, and your Xbox can dim and sleep as usual.
+
+## Visualizers
+
+| | |
+|---|---|
+| ![Spaghettify](docs/screenshots/spaghettify.jpg) | ![Vapor](docs/screenshots/vapor.jpg) |
+| ![Motocross](docs/screenshots/motocross.jpg) | ![Spines](docs/screenshots/spines.jpg) |
+| ![Neon Harbor](docs/screenshots/neon-harbor.jpg) | ![Night City](docs/screenshots/night-city.jpg) |
+| ![Bokeh Dusk](docs/screenshots/bokeh-dusk.jpg) | ![Starfield](docs/screenshots/starfield.jpg) |
+
+Press **left** or **right** on the D-pad to change visualizer, or open **Menu > Visualizer** to see them all. In that list:
+
+| Button | Does |
+|---|---|
+| **A** | Use this one |
+| **X** | Add to or remove from favorites |
+| **Y** | Pick one at random |
+| **LB / RB** | Change category |
+| **View** | Switch visualizers automatically every so often |
+
+## Install
+
+Download the `.zip` from [Releases](https://github.com/marcelofrau/x-amp/releases) and extract it.
+
+### On Xbox
+
+Your console must be in [Developer Mode](https://learn.microsoft.com/windows/uwp/xbox-apps/devkit-activation).
+
+1. On the Xbox, open **Dev Home** and turn on **Remote Access**. Note the address it shows.
+2. On a PC or phone on the same network, open that address in a browser. It warns about the certificate: that is your own console, so go ahead.
+3. Under **My games & apps**, choose **Add** and select the `.msix` file.
+4. When asked for dependencies, add the files in the `Dependencies/x64` folder, then start the install.
+5. Open X-Amp from Dev Home. To make the most of the console, set its type to **Game** in the app's details.
+
+### On Windows
+
+1. Double-click the `.cer` file and choose **Install Certificate > Local Machine > Trusted People**. Windows needs this because test versions are not signed by a store.
+2. Install the files in `Dependencies/x64`, then double-click the `.msix`.
+
+## Play something
+
+1. Plug in a USB drive with your music.
+2. Press **Menu** and choose **Open Files / USB**.
+3. Go to a folder. **A** opens it or plays a file; **X** adds a file or a whole folder to the playlist.
+
+No music at hand? **Menu > Preferences > Load 12 Built-in Demos**.
+
+## Controls
+
+| Xbox controller | Keyboard | Does |
+|---|---|---|
+| **A** | Enter / Space | Play the selected track, or pause |
+| **B** | S | Stop, or leave full screen (Esc) |
+| **LB / RB** | Z / B | Previous / next track |
+| **LT / RT** | | Rewind / fast-forward (hold to go faster) |
+| **D-pad up / down** | Up / Down | Move through the playlist; volume in full screen |
+| **D-pad left / right** | Left / Right | Change visualizer |
+| **Right stick** | | Volume |
+| **Press left stick** | M | Mute |
+| **View** | F / F11 | Full screen |
+| **Menu** | F4 | Menu |
+
+More on the keyboard: **O** open files, **G** visualizers, **E** equalizer, **P** next equalizer preset, **T** next theme.
+
+## Your own Winamp skins
+
+Put `.wsz` files in a folder called `x-amp\skins` on the USB drive (the one the Xbox shows as `E:`) and choose the skin under **Menu > Theme**. The skin size can be changed in **Preferences**.
+
+## What it plays
+
+- **Music:** MP3, FLAC, AAC/M4A, OGG, Opus, WAV, WMA, AIFF, ALAC, APE, WavPack, DSD and many more.
+- **Video:** MP4, MKV, WebM, AVI, MOV, WMV, TS and others.
+- **Subtitles:** SRT, VTT and ASS/SSA, next to the video or inside it.
+
+**Not yet:** MIDI, tracker modules (MOD, XM, S3M, IT), chiptunes from old consoles, and picture subtitles from Blu-ray and DVD.
+
+## Good to know
+
+- Test versions have a diagnostics page, open to your home network on port 8765. It shows what is playing, the files and the logs, and accepts simple commands. Use X-Amp on a network you trust.
+- Something wrong? [Open an issue](https://github.com/marcelofrau/x-amp/issues) and say which version you have (it is at the bottom of Preferences), what you were playing and which visualizer was on.
+
+## Build it yourself
+
+You need Visual Studio 2022 with the C++ and UWP tools, and PowerShell 7.
 
 ```powershell
-pwsh ./scripts/open-vs.ps1          # Generate and open build/app-x64/X-Amp.sln
-pwsh ./scripts/build.ps1            # Build Debug x64 and run the native tests
-pwsh ./scripts/package.ps1          # Build and sign a Release x64 MSIX
-pwsh ./scripts/deploy-xbox.ps1 -SkipCertificateCheck  # Use Device Portal settings in .env
+pwsh ./scripts/build.ps1 -Configuration Release   # build and run the tests
+pwsh ./scripts/package.ps1                        # make the installer
 ```
 
-See [Build](docs/BUILD.md) for Visual Studio setup and [Xbox deployment](docs/DEPLOY-XBOX.md) for local Device Portal settings and installation steps.
+See [Build](docs/BUILD.md), [Xbox deployment](docs/DEPLOY-XBOX.md) and the rest of the [documentation](docs/README.md).
 
-## Documentation Map
+## Thanks and license
 
-| Document | Purpose |
-|---|---|
-| [docs/SPEC.md](docs/SPEC.md) | Product scope, goals/non-goals, principles, gates |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Modules, threads, pipelines, dependencies, failure handling |
-| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | Testable functional/non-functional requirements + priorities |
-| [docs/FEATURES.md](docs/FEATURES.md) | Full feature inventory, tui parity IDs, legacy backlog, status |
-| [docs/FORMATS.md](docs/FORMATS.md) | 213-extension registry plan, decoder tiers, validation rules |
-| [docs/PLAYBACK.md](docs/PLAYBACK.md) | FFmpeg decode, XAudio2 output, ring buffer, DSP/analyzer, synth engines |
-| [docs/VISUALIZERS.md](docs/VISUALIZERS.md) | FFT/AdTracker/CRT/Waterfall rendering design |
-| [docs/UI-DESIGN.md](docs/UI-DESIGN.md) | 10-foot layout, screen anatomy, six themes, modals, rendering |
-| [docs/GAMEPAD.md](docs/GAMEPAD.md) | Controller map, focus model, polling/hotplug, PC keyboard/mouse |
-| [docs/DATA-AND-FILES.md](docs/DATA-AND-FILES.md) | LocalState files, config keys/defaults, M3U8, logging, file scan rules |
-| [docs/SOURCE-MAP.md](docs/SOURCE-MAP.md) | tui-amp source file → X-Amp module mapping and port rules |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Accepted/tentative/rejected decisions (ADRs) |
-| [docs/MILESTONES.md](docs/MILESTONES.md) | Master milestones M0–M3 checklists + common exit gate |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Phase/version sequence and working rhythm |
-| [docs/BUILD.md](docs/BUILD.md) | Target toolchain, scripts, tests, CI |
-| [docs/DEPLOY-XBOX.md](docs/DEPLOY-XBOX.md) | Xbox Developer Mode packaging/install/troubleshooting |
-| [docs/STREAMING.md](docs/STREAMING.md) | Deferred M4 network/streaming feasibility |
-| [docs/plans/](docs/plans/) | M0/M1/M2/M3/M4 detailed tasks, live board, templates |
+X-Amp is free software under the [GPL-3.0](LICENSE).
 
-## Milestone Summary
+- The Pulsr visualizers are [pulsrweb](X-Amp/Assets/pulsr/pulsrweb-LICENSE.txt)'s own, drawn with [three.js](X-Amp/Assets/pulsr/three-LICENSE.txt) (both MIT).
+- 41 visualizers come from its sibling, [X-Files](https://github.com/marcelofrau/x-files-uwp).
+- Playback by [FFmpeg](https://ffmpeg.org), interface by [Dear ImGui](https://github.com/ocornut/imgui).
 
-| Milestone | Version | Outcome |
-|---|---|---|
-| M0 | 0.1.0 | Native UWP boots on Xbox/PC: ImGui/D3D12, controller polling, logs, packaging/CI/deploy |
-| M1 | 0.2.0 | Working local player: decode/XAudio2, deck, browser, playlist, EQ, analyzer/VU, 4 visualizers, themes, demos, config/M3U8 |
-| M2 | 0.3.0 | Parity completion: prefs/help/about/welcome, suspend/device recovery, PC keyboard/mouse, hardening, release QA |
-| M3 | 0.4.0 | Format depth: MIDI + 6 synth engines, subsongs, UWP-proven tracker/console decoders, v2 gate |
-| M4 | future | Backlog only: visualizer/Milkdrop upgrades, art/library, video, streaming/DLNA, skins |
-
-## Reference Projects
-
-- Behavior/features: `H:\Workspace\tui-amp` (commit `69475d3`, GPL-3.0).
-- Proven UWP patterns: sibling `x-files-uwp` (file access/drives), `UWP-ImGui-Frontend` (CoreApplication + D3D12 + ImGui + WGI gamepad).
-
-## License
-
-GPL-3.0 (X-Amp project). Third-party notices for FFmpeg, ImGui, Lato, and any M3 native decoders to be packaged when dependencies land.
+Winamp is a trademark of its owner. X-Amp is not affiliated with it.
