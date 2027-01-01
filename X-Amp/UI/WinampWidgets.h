@@ -11,9 +11,11 @@ namespace XAmp::UI::Widgets
 enum class TransportIcon
 {
     Prev,
+    Rewind,
     Play,
     Pause,
     Stop,
+    FastForward,
     Next,
     Eject,
 };
@@ -68,7 +70,8 @@ bool TransportButton(
     TransportIcon icon,
     bool active,
     const Theme& theme,
-    float scale);
+    float scale,
+    float pressDepth = 0.0f);
 
 bool LedToggleButton(
     const char* id,
@@ -77,7 +80,8 @@ bool LedToggleButton(
     const char* label,
     bool active,
     const Theme& theme,
-    float scale);
+    float scale,
+    float pressDepth = 0.0f);
 
 bool HorizontalRackSlider(
     const char* id,

@@ -366,6 +366,7 @@ private:
         case System::VirtualKey::Back:  if (firstPress) m_pendingKeys.back = true; break;
         case System::VirtualKey::Space:
         case System::VirtualKey::C:     if (firstPress) m_pendingKeys.playPause = true; break;
+        case System::VirtualKey::S:     if (firstPress) m_pendingKeys.stopPlayback = true; break;
         case System::VirtualKey::Z:     if (firstPress) m_pendingKeys.prevTrack = true; break;
         case System::VirtualKey::B:     if (firstPress) m_pendingKeys.nextTrack = true; break;
         case System::VirtualKey::M:     if (firstPress) m_pendingKeys.mute = true; break;
@@ -402,27 +403,38 @@ private:
 
     void LoadFontDataFromPackage()
     {
-        try
-        {
-            const auto installPath = std::filesystem::path(
-                ApplicationModel::Package::Current().InstalledLocation().Path().c_str());
-            const auto fontPath = installPath / "Assets" / "fonts" / "Lato-Medium.ttf";
-            std::ifstream input(fontPath, std::ios::binary | std::ios::ate);
+        const auto loadFile = [](const std::filesystem::path& path, std::vector<unsigned char>& dst, const char* label) {
+            std::ifstream input(path, std::ios::binary | std::ios::ate);
             if (!input)
-                return;
+                return false;
             const std::streamsize size = input.tellg();
             if (size <= 0)
-                return;
-            m_fontBytes.resize(static_cast<std::size_t>(size));
+                return false;
+            dst.resize(static_cast<std::size_t>(size));
             input.seekg(0, std::ios::beg);
-            if (!input.read(reinterpret_cast<char*>(m_fontBytes.data()), size))
-                m_fontBytes.clear();
-            else
-                Platform::Logger::Info("ui", "loaded packaged font Lato-Medium.ttf (" + std::to_string(m_fontBytes.size()) + " bytes)");
+            if (!input.read(reinterpret_cast<char*>(dst.data()), size))
+            {
+                dst.clear();
+                return false;
+            }
+            Platform::Logger::Info("ui", std::string("loaded packaged font ") + label + " (" + std::to_string(dst.size()) + " bytes)");
+            return true;
+        };
+
+        try
+        {
+            const auto fontsDir = std::filesystem::path(
+                ApplicationModel::Package::Current().InstalledLocation().Path().c_str()) / "Assets" / "fonts";
+
+            if (!loadFile(fontsDir / "ChakraPetch-SemiBold.ttf", m_fontBytes, "ChakraPetch-SemiBold.ttf"))
+                loadFile(fontsDir / "Lato-Medium.ttf", m_fontBytes, "Lato-Medium.ttf");
+
+            loadFile(fontsDir / "ChakraPetch-Bold.ttf", m_boldFontBytes, "ChakraPetch-Bold.ttf");
         }
         catch (...)
         {
             m_fontBytes.clear();
+            m_boldFontBytes.clear();
         }
     }
 
@@ -430,12 +442,12 @@ private:
     {
         ImGuiIO& io = ImGui::GetIO();
         io.Fonts->Clear();
-        const float fontPx = std::max(14.0f, std::round(22.0f * uiScale));
+        const float fontPx = std::max(15.0f, std::round(22.5f * uiScale));
         if (!m_fontBytes.empty())
         {
             ImFontConfig cfg;
             cfg.FontDataOwnedByAtlas = false;
-            cfg.OversampleH = 2;
+            cfg.OversampleH = 3;
             cfg.OversampleV = 2;
             ImFont* font = io.Fonts->AddFontFromMemoryTTF(
                 m_fontBytes.data(),
@@ -446,6 +458,16 @@ private:
             if (font)
             {
                 io.FontDefault = font;
+                if (!m_boldFontBytes.empty())
+                {
+                    ImFontConfig boldCfg = cfg;
+                    io.Fonts->AddFontFromMemoryTTF(
+                        m_boldFontBytes.data(),
+                        static_cast<int>(m_boldFontBytes.size()),
+                        fontPx,
+                        &boldCfg,
+                        kGlyphRanges);
+                }
                 return;
             }
         }
@@ -655,6 +677,7 @@ private:
     XAmp::UI::PlayerUi m_playerUi{ m_audio };
     XAmp::UI::KeyActions m_pendingKeys{};
     std::vector<unsigned char> m_fontBytes;
+    std::vector<unsigned char> m_boldFontBytes;
     std::set<int> m_heldKeys;
     std::string m_deviceFamily = "Unknown";
     std::chrono::steady_clock::time_point m_lastFrame{};

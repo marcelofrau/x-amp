@@ -253,6 +253,37 @@ void PlayerUi::SeekByDelta(double deltaSec)
     m_engine.SeekSeconds(std::max(0.0, snap.positionSec + deltaSec));
 }
 
+void PlayerUi::TriggerDeckPress(DeckButton btn, float holdSec)
+{
+    const auto idx = static_cast<std::size_t>(btn);
+    if (idx >= m_deckPressDepth.size())
+        return;
+    m_deckPressDepth[idx] = 1.0f;
+    m_deckPressHold[idx] = std::max(m_deckPressHold[idx], holdSec);
+}
+
+float PlayerUi::DeckPressDepth(DeckButton btn) const noexcept
+{
+    const auto idx = static_cast<std::size_t>(btn);
+    return idx < m_deckPressDepth.size() ? m_deckPressDepth[idx] : 0.0f;
+}
+
+void PlayerUi::UpdateDeckPressAnim(float dt)
+{
+    for (std::size_t i = 0; i < m_deckPressDepth.size(); ++i)
+    {
+        if (m_deckPressHold[i] > 0.0f)
+        {
+            m_deckPressHold[i] = std::max(0.0f, m_deckPressHold[i] - dt);
+            m_deckPressDepth[i] = 1.0f;
+        }
+        else if (m_deckPressDepth[i] > 0.0f)
+        {
+            m_deckPressDepth[i] = std::max(0.0f, m_deckPressDepth[i] - dt * 7.5f);
+        }
+    }
+}
+
 void PlayerUi::CycleFocusRegion()
 {
     switch (m_focus)
@@ -486,11 +517,18 @@ void PlayerUi::HandleGlobalInput(
     if (m_modal != ModalKind::M0Diagnostics)
     {
         if (HasButton(pad.pressed, GamepadButton::LeftShoulder) || keys.prevTrack)
+        {
+            TriggerDeckPress(DeckButton::Prev);
             PlayPrev();
+        }
         if (HasButton(pad.pressed, GamepadButton::RightShoulder) || keys.nextTrack)
+        {
+            TriggerDeckPress(DeckButton::Next);
             PlayNext(false);
+        }
         if (HasButton(pad.pressed, GamepadButton::LeftThumbstick) || keys.mute)
         {
+            TriggerDeckPress(DeckButton::Mute);
             m_settings.muted = !m_settings.muted;
             m_engine.SetMuted(m_settings.muted);
             m_configDirty = true;
@@ -501,6 +539,7 @@ void PlayerUi::HandleGlobalInput(
     // Quick keyboard toggle for Equalizer overlay
     if (keys.toggleEqOverlay)
     {
+        TriggerDeckPress(DeckButton::Eq);
         m_modal = (m_modal == ModalKind::Equalizer) ? ModalKind::None : ModalKind::Equalizer;
         return;
     }
@@ -556,15 +595,27 @@ void PlayerUi::HandleGlobalInput(
     }
     if (keys.openBrowser)
     {
+        TriggerDeckPress(DeckButton::Eject);
         OpenBrowserModal();
         return;
+    }
+    if (keys.stopPlayback)
+    {
+        TriggerDeckPress(DeckButton::Stop);
+        m_engine.Stop();
     }
     if (keys.playPause)
     {
         if (!m_playlist.currentIdx && !m_playlist.Tracks().empty())
+        {
+            TriggerDeckPress(DeckButton::Play);
             PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
+        }
         else
+        {
+            TriggerDeckPress(snap.state == Audio::PlaybackState::Playing ? DeckButton::Pause : DeckButton::Play);
             m_engine.TogglePlayPause();
+        }
     }
 
     // Continuous trigger seek (always active in Fullscreen, or outside Playlist paging)
@@ -574,6 +625,7 @@ void PlayerUi::HandleGlobalInput(
         const bool rt = HasButton(pad.held, GamepadButton::RightTrigger);
         if (lt != rt)
         {
+            TriggerDeckPress(rt ? DeckButton::FastForward : DeckButton::Rewind, 0.08f);
             m_triggerHoldSec += dt;
             const double rate = m_triggerHoldSec >= 1.5f ? 6.0 : 2.0;
             SeekByDelta((rt ? rate : -rate) * static_cast<double>(dt));
@@ -693,16 +745,45 @@ void PlayerUi::HandleRegionInput(
         if (pressA)
         {
             if (m_playlist.Tracks().empty())
+            {
                 ShowToast("Playlist empty — Press X to browse or Menu to load demos");
+            }
             else if (!m_playlist.currentIdx)
+            {
+                TriggerDeckPress(DeckButton::Play);
                 PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
+            }
             else
+            {
+                TriggerDeckPress(snap.state == Audio::PlaybackState::Playing ? DeckButton::Pause : DeckButton::Play);
                 m_engine.TogglePlayPause();
+            }
         }
-        if (pressX) OpenBrowserModal();
-        if (pressY) m_modal = ModalKind::Equalizer;
-        if (left) SeekByDelta(-static_cast<double>(m_settings.seekStepSec));
-        if (right) SeekByDelta(static_cast<double>(m_settings.seekStepSec));
+        if (pressB)
+        {
+            TriggerDeckPress(DeckButton::Stop);
+            m_engine.Stop();
+        }
+        if (pressX)
+        {
+            TriggerDeckPress(DeckButton::Eject);
+            OpenBrowserModal();
+        }
+        if (pressY)
+        {
+            TriggerDeckPress(DeckButton::Eq);
+            m_modal = ModalKind::Equalizer;
+        }
+        if (left)
+        {
+            TriggerDeckPress(DeckButton::Rewind);
+            SeekByDelta(-static_cast<double>(m_settings.seekStepSec));
+        }
+        if (right)
+        {
+            TriggerDeckPress(DeckButton::FastForward);
+            SeekByDelta(static_cast<double>(m_settings.seekStepSec));
+        }
         if (down) m_focus = FocusRegion::Playlist;
         if (up) m_focus = FocusRegion::Visualizer;
         break;
@@ -722,7 +803,11 @@ void PlayerUi::HandleRegionInput(
                 m_playlist.selectedIdx = m_playlist.selectedIdx > 8 ? (m_playlist.selectedIdx - 8) : 0;
             if (HasButton(pad.pressed, GamepadButton::RightTrigger))
                 m_playlist.selectedIdx = std::min(n - 1, m_playlist.selectedIdx + 8);
-            if (pressA) PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
+            if (pressA)
+            {
+                TriggerDeckPress(DeckButton::Play);
+                PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
+            }
         }
         else if (up)
         {
@@ -730,6 +815,7 @@ void PlayerUi::HandleRegionInput(
         }
         if (pressX)
         {
+            TriggerDeckPress(DeckButton::Shuffle);
             m_playlist.shuffle = !m_playlist.shuffle;
             m_configDirty = true;
             ShowToast(m_playlist.shuffle ? "Shuffle ON" : "Shuffle OFF");
@@ -1473,52 +1559,94 @@ void PlayerUi::RenderCompactDeck(
     }
     y += seekH + 10.0f * scale;
 
-    // 5. Console Hardware Status LED Strip (Winamp-inspired indicators, gamepad-driven, no desktop button chrome!)
-    const float stripH = std::clamp((max.y - pad) - y, 30.0f * scale, 38.0f * scale);
-    const float stripY = (max.y - pad) - stripH;
-    const float chipGap = 6.0f * scale;
-    const float chipW = (w - chipGap * 3.0f) / 4.0f;
+    // 5. Classic Winamp Tactile Transport Row (|< << > || [] >> >|  ^)
+    // Buttons physically sink with inverted 3D bevel + LED glow when triggered by gamepad or clicked!
+    const float rowGap = 7.0f * scale;
+    const float switchH = 26.0f * scale;
+    const float transH = std::clamp(((max.y - pad) - y) - switchH - rowGap, 30.0f * scale, 40.0f * scale);
+    const float transY = (max.y - pad) - switchH - rowGap - transH;
+    const float btnGap = 3.0f * scale;
+    const float ejectSep = 10.0f * scale;
+    const float btnW = (w - btnGap * 6.0f - ejectSep) / 8.0f;
 
-    const auto drawStatusLed = [&](int slot, const char* id, XboxGlyph glyph, const char* label, bool lit, bool accentGlow) -> bool {
-        const ImVec2 cMin{ x0 + static_cast<float>(slot) * (chipW + chipGap), stripY };
-        const ImVec2 cMax{ cMin.x + chipW, stripY + stripH };
-        ImGui::SetCursorScreenPos(cMin);
-        const bool clicked = ImGui::InvisibleButton(id, { chipW, stripH });
-
-        draw->AddRectFilled(cMin, cMax, theme.lcdBg.ToImU32(0.92f), 4.0f * scale);
-        draw->AddRect(cMin, cMax,
-            lit ? (accentGlow ? theme.lcdFg.ToImU32(0.85f) : theme.lcdAccent.ToImU32(0.80f)) : theme.bevelHi.ToImU32(0.35f),
-            4.0f * scale, 0, 1.2f);
-        // Top LED indicator bar
-        draw->AddRectFilled(
-            { cMin.x + 6.0f * scale, cMin.y + 3.0f * scale },
-            { cMax.x - 6.0f * scale, cMin.y + 5.5f * scale },
-            lit ? (accentGlow ? theme.lcdFg.ToImU32(1.0f) : theme.lcdAccent.ToImU32(1.0f)) : theme.vuOff.ToImU32(0.8f),
-            1.0f);
-
-        const float gh = std::clamp(stripH * 0.50f, 14.0f, 20.0f);
-        const float gy = cMin.y + (stripH - gh) * 0.5f + 2.0f * scale;
-        const float gx = cMin.x + 7.0f * scale;
-        const float gw = DrawXboxGlyph(draw, { gx, gy }, gh, glyph, theme);
-        draw->AddText(
-            { gx + gw + 5.0f * scale, cMin.y + (stripH - ImGui::GetTextLineHeight()) * 0.5f + 2.0f * scale },
-            lit ? theme.textHighlight.ToImU32(1.0f) : theme.textMuted.ToImU32(0.9f),
-            label);
-        return clicked;
-    };
-
-    if (drawStatusLed(0, "##LedPlay", XboxGlyph::A, isPlaying ? "PLAY" : "PAUSE", isPlaying, true))
+    float bx = x0;
+    if (Widgets::TransportButton("##TrPrev", { bx, transY }, { btnW, transH }, Widgets::TransportIcon::Prev, false, theme, scale, DeckPressDepth(DeckButton::Prev)))
     {
-        if (!m_playlist.currentIdx && !m_playlist.Tracks().empty()) PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
-        else m_engine.TogglePlayPause();
+        TriggerDeckPress(DeckButton::Prev);
+        PlayPrev();
     }
-    if (drawStatusLed(1, "##LedEq", XboxGlyph::Y, m_settings.eqEnabled ? "EQ ON" : "EQ OFF", m_settings.eqEnabled, false))
-        m_modal = ModalKind::Equalizer;
-    if (drawStatusLed(2, "##LedShuf", XboxGlyph::X, "FILES", m_modal == ModalKind::Browser, false))
-        OpenBrowserModal();
-    if (drawStatusLed(3, "##LedRep", XboxGlyph::Menu, Core::RepeatModeLabel(m_playlist.repeat), m_playlist.repeat != Core::RepeatMode::Off, false))
+    bx += btnW + btnGap;
+    if (Widgets::TransportButton("##TrRew", { bx, transY }, { btnW, transH }, Widgets::TransportIcon::Rewind, false, theme, scale, DeckPressDepth(DeckButton::Rewind)))
     {
+        TriggerDeckPress(DeckButton::Rewind);
+        SeekByDelta(-static_cast<double>(m_settings.seekStepSec));
+    }
+    bx += btnW + btnGap;
+    if (Widgets::TransportButton("##TrPlay", { bx, transY }, { btnW, transH }, Widgets::TransportIcon::Play, isPlaying, theme, scale, DeckPressDepth(DeckButton::Play)))
+    {
+        TriggerDeckPress(DeckButton::Play);
+        if (!m_playlist.currentIdx && !m_playlist.Tracks().empty()) PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
+        else m_engine.Play();
+    }
+    bx += btnW + btnGap;
+    if (Widgets::TransportButton("##TrPause", { bx, transY }, { btnW, transH }, Widgets::TransportIcon::Pause, snap.state == Audio::PlaybackState::Paused, theme, scale, DeckPressDepth(DeckButton::Pause)))
+    {
+        TriggerDeckPress(DeckButton::Pause);
+        m_engine.TogglePlayPause();
+    }
+    bx += btnW + btnGap;
+    if (Widgets::TransportButton("##TrStop", { bx, transY }, { btnW, transH }, Widgets::TransportIcon::Stop, snap.state == Audio::PlaybackState::Stopped, theme, scale, DeckPressDepth(DeckButton::Stop)))
+    {
+        TriggerDeckPress(DeckButton::Stop);
+        m_engine.Stop();
+    }
+    bx += btnW + btnGap;
+    if (Widgets::TransportButton("##TrFf", { bx, transY }, { btnW, transH }, Widgets::TransportIcon::FastForward, false, theme, scale, DeckPressDepth(DeckButton::FastForward)))
+    {
+        TriggerDeckPress(DeckButton::FastForward);
+        SeekByDelta(static_cast<double>(m_settings.seekStepSec));
+    }
+    bx += btnW + btnGap;
+    if (Widgets::TransportButton("##TrNext", { bx, transY }, { btnW, transH }, Widgets::TransportIcon::Next, false, theme, scale, DeckPressDepth(DeckButton::Next)))
+    {
+        TriggerDeckPress(DeckButton::Next);
+        PlayNext(false);
+    }
+    bx += btnW + ejectSep;
+    if (Widgets::TransportButton("##TrEject", { bx, transY }, { x1 - bx, transH }, Widgets::TransportIcon::Eject, m_modal == ModalKind::Browser, theme, scale, DeckPressDepth(DeckButton::Eject)))
+    {
+        TriggerDeckPress(DeckButton::Eject);
+        OpenBrowserModal();
+    }
+
+    // 6. Classic Winamp Mini LED Switches (EQ · SHUF · REP · MUTE) — also sink on gamepad activation!
+    const float swY = transY + transH + rowGap;
+    const float swGap = 5.0f * scale;
+    const float swW = (w - swGap * 3.0f) / 4.0f;
+
+    if (Widgets::LedToggleButton("##SwEq", { x0, swY }, { swW, switchH }, m_settings.eqEnabled ? "EQ" : "EQ OFF", m_settings.eqEnabled, theme, scale, DeckPressDepth(DeckButton::Eq)))
+    {
+        TriggerDeckPress(DeckButton::Eq);
+        m_modal = ModalKind::Equalizer;
+    }
+    if (Widgets::LedToggleButton("##SwShuf", { x0 + (swW + swGap) * 1.0f, swY }, { swW, switchH }, "SHUFFLE", m_playlist.shuffle, theme, scale, DeckPressDepth(DeckButton::Shuffle)))
+    {
+        TriggerDeckPress(DeckButton::Shuffle);
+        m_playlist.shuffle = !m_playlist.shuffle;
+        m_configDirty = true;
+        ShowToast(m_playlist.shuffle ? "Shuffle ON" : "Shuffle OFF");
+    }
+    if (Widgets::LedToggleButton("##SwRep", { x0 + (swW + swGap) * 2.0f, swY }, { swW, switchH }, Core::RepeatModeLabel(m_playlist.repeat), m_playlist.repeat != Core::RepeatMode::Off, theme, scale, DeckPressDepth(DeckButton::Repeat)))
+    {
+        TriggerDeckPress(DeckButton::Repeat);
         m_playlist.repeat = Core::NextRepeatMode(m_playlist.repeat);
+        m_configDirty = true;
+    }
+    if (Widgets::LedToggleButton("##SwMute", { x0 + (swW + swGap) * 3.0f, swY }, { x1 - (x0 + (swW + swGap) * 3.0f), switchH }, m_settings.muted ? "MUTED" : "MUTE", m_settings.muted, theme, scale, DeckPressDepth(DeckButton::Mute)))
+    {
+        TriggerDeckPress(DeckButton::Mute);
+        m_settings.muted = !m_settings.muted;
+        m_engine.SetMuted(m_settings.muted);
         m_configDirty = true;
     }
 }
@@ -1900,12 +2028,12 @@ void PlayerUi::RenderLegendFooter(
     {
         constexpr std::array<LegendHint, 9> kHints = {{
             { XboxGlyph::A, "Play/Pause" },
-            { XboxGlyph::X, "Browse" },
+            { XboxGlyph::B, "Stop" },
+            { XboxGlyph::X, "Open" },
             { XboxGlyph::Y, "Equalizer" },
             { XboxGlyph::LbRb, "Track" },
-            { XboxGlyph::LtRt, "Seek" },
+            { XboxGlyph::LtRt, "Rew/FF" },
             { XboxGlyph::RightStick, "Vol/Bal" },
-            { XboxGlyph::R3, "Theme" },
             { XboxGlyph::View, "Fullscreen" },
             { XboxGlyph::Menu, "Menu" },
         }};
@@ -2248,6 +2376,7 @@ void PlayerUi::UpdateAndRender(
     }
 
     m_fx.Update(deltaSeconds, m_engine.Analyzer(), snap.state == Audio::PlaybackState::Playing);
+    UpdateDeckPressAnim(deltaSeconds);
     m_stageFlash = std::max(0.0f, m_stageFlash - deltaSeconds * 3.2f);
     if (m_modal != m_lastModal)
     {
@@ -2359,7 +2488,7 @@ void PlayerUi::UpdateAndRender(
 
             const float dockX0 = splitX + dockPad;
             const float dockX1 = splitX + dockW - dockPad;
-            const float deckH = std::clamp(mainH * 0.42f, 290.0f * uiScale, 360.0f * uiScale);
+            const float deckH = std::clamp(mainH * 0.45f, 326.0f * uiScale, 390.0f * uiScale);
 
             draw->PushClipRect({ splitX, 0.0f }, { w, mainH }, true);
             RenderCompactDeck(draw, { dockX0, dockPad }, { dockX1, dockPad + deckH }, snap, uiScale);

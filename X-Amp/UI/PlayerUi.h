@@ -49,6 +49,7 @@ struct KeyActions
     bool accept = false;
     bool back = false;
     bool playPause = false;
+    bool stopPlayback = false;
     bool prevTrack = false;
     bool nextTrack = false;
     bool mute = false;
@@ -104,6 +105,27 @@ private:
     void HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyActions& keys, const Audio::PlaybackSnapshot& snap, float dt);
     void HandleRegionInput(const Core::GamepadFrameState& pad, const KeyActions& keys, const Audio::PlaybackSnapshot& snap, float dt);
     void HandleModalInput(const Core::GamepadFrameState& pad, const KeyActions& keys);
+
+    enum class DeckButton : std::size_t
+    {
+        Prev = 0,
+        Rewind,
+        Play,
+        Pause,
+        Stop,
+        FastForward,
+        Next,
+        Eject,
+        Eq,
+        Shuffle,
+        Repeat,
+        Mute,
+        Count,
+    };
+
+    void TriggerDeckPress(DeckButton btn, float holdSec = 0.16f);
+    [[nodiscard]] float DeckPressDepth(DeckButton btn) const noexcept;
+    void UpdateDeckPressAnim(float dt);
 
     void CycleFocusRegion();
     void ToggleFullscreenStage();
@@ -163,6 +185,10 @@ private:
     float m_autosaveTimer = 0.0f;
     std::uint64_t m_lastTrackEndedSeq = 0;
     std::string m_lastShownAudioError;
+
+    // Tactile Winamp deck button depression state (sinks when triggered by gamepad/keyboard!)
+    std::array<float, static_cast<std::size_t>(DeckButton::Count)> m_deckPressDepth{};
+    std::array<float, static_cast<std::size_t>(DeckButton::Count)> m_deckPressHold{};
 
     // Fullscreen cinema & video stage state
     bool m_fullscreenStage = false;

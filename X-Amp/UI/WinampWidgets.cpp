@@ -299,65 +299,123 @@ bool TransportButton(
     TransportIcon icon,
     bool active,
     const Theme& theme,
-    float scale)
+    float scale,
+    float pressDepth)
 {
     ImGui::SetCursorScreenPos(pos);
     const bool clicked = ImGui::InvisibleButton(id, size);
     const bool hovered = ImGui::IsItemHovered();
     const bool held = ImGui::IsItemActive();
 
+    const float depth = std::clamp(held ? 1.0f : pressDepth, 0.0f, 1.0f);
+    const bool sunken = depth > 0.15f;
+
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 max{ pos.x + size.x, pos.y + size.y };
 
-    const Rgb bg = held ? theme.chassisAlt : (hovered ? theme.selBg : theme.btnBg);
-    draw->AddRectFilled(pos, max, bg.ToImU32(1.0f), 2.0f * scale);
+    // Dark mechanical socket well underneath the physical keycap
+    draw->AddRectFilled(pos, max, theme.bevelLo.Scale(0.65f).ToImU32(1.0f), 2.0f * scale);
 
-    const ImU32 hi = held ? theme.bevelLo.ToImU32(1.0f) : theme.bevelHi.ToImU32(0.9f);
-    const ImU32 lo = held ? theme.bevelHi.ToImU32(0.7f) : theme.bevelLo.ToImU32(1.0f);
-    draw->AddLine({ pos.x, pos.y }, { max.x, pos.y }, hi, 1.5f);
-    draw->AddLine({ pos.x, pos.y }, { pos.x, max.y }, hi, 1.5f);
-    draw->AddLine({ pos.x, max.y }, { max.x, max.y }, lo, 1.5f);
-    draw->AddLine({ max.x, pos.y }, { max.x, max.y }, lo, 1.5f);
+    // Physical keycap shifts down-right as it depresses
+    const float shift = depth * 2.0f * scale;
+    const ImVec2 kMin{ pos.x + shift, pos.y + shift };
+    const ImVec2 kMax{ max.x - (1.0f - depth) * 1.0f * scale, max.y - (1.0f - depth) * 1.0f * scale };
 
-    if (active)
+    const Rgb baseTop = sunken
+        ? theme.chassisAlt.Scale(0.84f)
+        : (hovered ? theme.selBg.Scale(1.15f) : theme.btnBg.Scale(1.18f));
+    const Rgb baseBot = sunken
+        ? theme.btnBg.Scale(0.92f)
+        : (hovered ? theme.selBg.Scale(0.92f) : theme.btnBg.Scale(0.82f));
+
+    draw->AddRectFilledMultiColor(
+        kMin, kMax,
+        baseTop.ToImU32(1.0f), baseTop.ToImU32(1.0f),
+        baseBot.ToImU32(1.0f), baseBot.ToImU32(1.0f));
+
+    // Tactile glow flash inside the keycap when triggered from gamepad
+    if (depth > 0.05f)
     {
+        draw->AddRectFilled(kMin, kMax, theme.lcdAccent.ToImU32(depth * 0.24f), 1.5f * scale);
+    }
+
+    // Crisp Winamp 3D metallic bevel (inverts when pressed!)
+    const ImU32 hi = sunken ? theme.bevelLo.ToImU32(1.0f) : theme.bevelHi.ToImU32(0.95f);
+    const ImU32 lo = sunken ? theme.bevelHi.ToImU32(0.70f) : theme.bevelLo.ToImU32(1.0f);
+    const float bw = std::max(1.2f, 1.6f * scale);
+    draw->AddLine({ kMin.x, kMin.y }, { kMax.x, kMin.y }, hi, bw);
+    draw->AddLine({ kMin.x, kMin.y }, { kMin.x, kMax.y }, hi, bw);
+    draw->AddLine({ kMin.x, kMax.y }, { kMax.x, kMax.y }, lo, bw);
+    draw->AddLine({ kMax.x, kMin.y }, { kMax.x, kMax.y }, lo, bw);
+
+    if (depth > 0.12f)
+    {
+        draw->AddRect(pos, max, theme.lcdFg.ToImU32(depth * 0.85f), 2.0f * scale, 0, 1.4f * scale);
+    }
+
+    // Top status LED bar (classic Winamp active indicator)
+    const float ledH = std::max(2.0f, 2.6f * scale);
+    if (active || depth > 0.15f)
+    {
+        const ImU32 ledCol = depth > 0.15f ? theme.textHighlight.ToImU32(1.0f) : theme.lcdFg.ToImU32(1.0f);
         draw->AddRectFilled(
-            { pos.x + 4.0f * scale, pos.y + 2.5f * scale },
-            { max.x - 4.0f * scale, pos.y + 5.0f * scale },
-            theme.lcdFg.ToImU32(1.0f));
+            { kMin.x + 4.0f * scale, kMin.y + 2.5f * scale },
+            { kMax.x - 4.0f * scale, kMin.y + 2.5f * scale + ledH },
+            ledCol,
+            1.0f);
     }
 
-    const ImVec2 c{ (pos.x + max.x) * 0.5f, (pos.y + max.y) * 0.5f + (active ? 1.5f * scale : 0.0f) };
-    const float r = std::min(size.x, size.y) * 0.24f;
-    const ImU32 fg = active ? theme.lcdFg.ToImU32(1.0f) : theme.btnFg.ToImU32(1.0f);
+    const ImVec2 c{
+        (kMin.x + kMax.x) * 0.5f,
+        (kMin.y + kMax.y) * 0.5f + (active ? 1.5f * scale : 0.5f * scale)
+    };
+    const float r = std::min(size.x, size.y) * 0.25f;
+    const ImU32 fg = (depth > 0.20f)
+        ? theme.textHighlight.ToImU32(1.0f)
+        : (active ? theme.lcdFg.ToImU32(1.0f) : theme.btnFg.ToImU32(1.0f));
+    const ImU32 shadow = theme.bevelLo.ToImU32(0.85f);
 
-    switch (icon)
-    {
-    case TransportIcon::Play:
-        draw->AddTriangleFilled({ c.x - r * 0.7f, c.y - r }, { c.x - r * 0.7f, c.y + r }, { c.x + r, c.y }, fg);
-        break;
-    case TransportIcon::Pause:
-        draw->AddRectFilled({ c.x - r * 0.75f, c.y - r }, { c.x - r * 0.2f, c.y + r }, fg);
-        draw->AddRectFilled({ c.x + r * 0.2f, c.y - r }, { c.x + r * 0.75f, c.y + r }, fg);
-        break;
-    case TransportIcon::Stop:
-        draw->AddRectFilled({ c.x - r * 0.8f, c.y - r * 0.8f }, { c.x + r * 0.8f, c.y + r * 0.8f }, fg);
-        break;
-    case TransportIcon::Prev:
-        draw->AddRectFilled({ c.x - r, c.y - r * 0.9f }, { c.x - r * 0.65f, c.y + r * 0.9f }, fg);
-        draw->AddTriangleFilled({ c.x + r * 0.1f, c.y - r * 0.9f }, { c.x + r * 0.1f, c.y + r * 0.9f }, { c.x - r * 0.65f, c.y }, fg);
-        draw->AddTriangleFilled({ c.x + r, c.y - r * 0.9f }, { c.x + r, c.y + r * 0.9f }, { c.x + r * 0.1f, c.y }, fg);
-        break;
-    case TransportIcon::Next:
-        draw->AddTriangleFilled({ c.x - r, c.y - r * 0.9f }, { c.x - r, c.y + r * 0.9f }, { c.x - r * 0.1f, c.y }, fg);
-        draw->AddTriangleFilled({ c.x - r * 0.1f, c.y - r * 0.9f }, { c.x - r * 0.1f, c.y + r * 0.9f }, { c.x + r * 0.65f, c.y }, fg);
-        draw->AddRectFilled({ c.x + r * 0.65f, c.y - r * 0.9f }, { c.x + r, c.y + r * 0.9f }, fg);
-        break;
-    case TransportIcon::Eject:
-        draw->AddTriangleFilled({ c.x, c.y - r * 0.95f }, { c.x - r * 0.95f, c.y + r * 0.25f }, { c.x + r * 0.95f, c.y + r * 0.25f }, fg);
-        draw->AddRectFilled({ c.x - r * 0.95f, c.y + r * 0.55f }, { c.x + r * 0.95f, c.y + r * 0.95f }, fg);
-        break;
-    }
+    const auto drawGlyph = [&](ImVec2 o, ImU32 col) {
+        switch (icon)
+        {
+        case TransportIcon::Play:
+            draw->AddTriangleFilled({ o.x - r * 0.65f, o.y - r }, { o.x - r * 0.65f, o.y + r }, { o.x + r * 0.95f, o.y }, col);
+            break;
+        case TransportIcon::Pause:
+            draw->AddRectFilled({ o.x - r * 0.72f, o.y - r * 0.95f }, { o.x - r * 0.18f, o.y + r * 0.95f }, col);
+            draw->AddRectFilled({ o.x + r * 0.18f, o.y - r * 0.95f }, { o.x + r * 0.72f, o.y + r * 0.95f }, col);
+            break;
+        case TransportIcon::Stop:
+            draw->AddRectFilled({ o.x - r * 0.78f, o.y - r * 0.78f }, { o.x + r * 0.78f, o.y + r * 0.78f }, col);
+            break;
+        case TransportIcon::Rewind:
+            draw->AddTriangleFilled({ o.x - r * 0.05f, o.y - r * 0.9f }, { o.x - r * 0.05f, o.y + r * 0.9f }, { o.x - r * 0.95f, o.y }, col);
+            draw->AddTriangleFilled({ o.x + r * 0.95f, o.y - r * 0.9f }, { o.x + r * 0.95f, o.y + r * 0.9f }, { o.x + r * 0.05f, o.y }, col);
+            break;
+        case TransportIcon::FastForward:
+            draw->AddTriangleFilled({ o.x - r * 0.95f, o.y - r * 0.9f }, { o.x - r * 0.95f, o.y + r * 0.9f }, { o.x - r * 0.05f, o.y }, col);
+            draw->AddTriangleFilled({ o.x + r * 0.05f, o.y - r * 0.9f }, { o.x + r * 0.05f, o.y + r * 0.9f }, { o.x + r * 0.95f, o.y }, col);
+            break;
+        case TransportIcon::Prev:
+            draw->AddRectFilled({ o.x - r * 0.95f, o.y - r * 0.9f }, { o.x - r * 0.62f, o.y + r * 0.9f }, col);
+            draw->AddTriangleFilled({ o.x + r * 0.12f, o.y - r * 0.9f }, { o.x + r * 0.12f, o.y + r * 0.9f }, { o.x - r * 0.62f, o.y }, col);
+            draw->AddTriangleFilled({ o.x + r * 0.95f, o.y - r * 0.9f }, { o.x + r * 0.95f, o.y + r * 0.9f }, { o.x + r * 0.12f, o.y }, col);
+            break;
+        case TransportIcon::Next:
+            draw->AddTriangleFilled({ o.x - r * 0.95f, o.y - r * 0.9f }, { o.x - r * 0.95f, o.y + r * 0.9f }, { o.x - r * 0.12f, o.y }, col);
+            draw->AddTriangleFilled({ o.x - r * 0.12f, o.y - r * 0.9f }, { o.x - r * 0.12f, o.y + r * 0.9f }, { o.x + r * 0.62f, o.y }, col);
+            draw->AddRectFilled({ o.x + r * 0.62f, o.y - r * 0.9f }, { o.x + r * 0.95f, o.y + r * 0.9f }, col);
+            break;
+        case TransportIcon::Eject:
+            draw->AddTriangleFilled({ o.x, o.y - r * 0.92f }, { o.x - r * 0.92f, o.y + r * 0.25f }, { o.x + r * 0.92f, o.y + r * 0.25f }, col);
+            draw->AddRectFilled({ o.x - r * 0.92f, o.y + r * 0.52f }, { o.x + r * 0.92f, o.y + r * 0.92f }, col);
+            break;
+        }
+    };
+
+    // Etched 1px drop shadow under glyph for authentic Winamp molded metal look
+    drawGlyph({ c.x + 1.0f, c.y + 1.0f }, shadow);
+    drawGlyph(c, fg);
 
     return clicked;
 }
@@ -369,34 +427,56 @@ bool LedToggleButton(
     const char* label,
     bool active,
     const Theme& theme,
-    float scale)
+    float scale,
+    float pressDepth)
 {
     ImGui::SetCursorScreenPos(pos);
     const bool clicked = ImGui::InvisibleButton(id, size);
     const bool hovered = ImGui::IsItemHovered();
     const bool held = ImGui::IsItemActive();
 
+    const float depth = std::clamp(held ? 1.0f : pressDepth, 0.0f, 1.0f);
+    const bool sunken = depth > 0.15f;
+
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 max{ pos.x + size.x, pos.y + size.y };
 
-    const Rgb bg = held ? theme.chassisAlt : (hovered ? theme.selBg : theme.btnBg);
-    draw->AddRectFilled(pos, max, bg.ToImU32(1.0f), 2.0f * scale);
-    draw->AddLine({ pos.x, pos.y }, { max.x, pos.y }, theme.bevelHi.ToImU32(0.85f), 1.0f);
-    draw->AddLine({ pos.x, pos.y }, { pos.x, max.y }, theme.bevelHi.ToImU32(0.85f), 1.0f);
-    draw->AddLine({ pos.x, max.y }, { max.x, max.y }, theme.bevelLo.ToImU32(1.0f), 1.0f);
-    draw->AddLine({ max.x, pos.y }, { max.x, max.y }, theme.bevelLo.ToImU32(1.0f), 1.0f);
+    // Socket well
+    draw->AddRectFilled(pos, max, theme.bevelLo.Scale(0.65f).ToImU32(1.0f), 2.0f * scale);
+
+    const float shift = depth * 1.8f * scale;
+    const ImVec2 kMin{ pos.x + shift, pos.y + shift };
+    const ImVec2 kMax{ max.x - (1.0f - depth) * 0.8f * scale, max.y - (1.0f - depth) * 0.8f * scale };
+
+    const Rgb bgTop = sunken ? theme.chassisAlt.Scale(0.86f) : (hovered ? theme.selBg.Scale(1.12f) : theme.btnBg.Scale(1.14f));
+    const Rgb bgBot = sunken ? theme.btnBg.Scale(0.92f) : (hovered ? theme.selBg.Scale(0.90f) : theme.btnBg.Scale(0.84f));
+    draw->AddRectFilledMultiColor(kMin, kMax, bgTop.ToImU32(1.0f), bgTop.ToImU32(1.0f), bgBot.ToImU32(1.0f), bgBot.ToImU32(1.0f));
+    if (depth > 0.05f)
+        draw->AddRectFilled(kMin, kMax, theme.lcdAccent.ToImU32(depth * 0.22f), 1.5f * scale);
+
+    const ImU32 hi = sunken ? theme.bevelLo.ToImU32(1.0f) : theme.bevelHi.ToImU32(0.9f);
+    const ImU32 lo = sunken ? theme.bevelHi.ToImU32(0.7f) : theme.bevelLo.ToImU32(1.0f);
+    draw->AddLine({ kMin.x, kMin.y }, { kMax.x, kMin.y }, hi, 1.2f);
+    draw->AddLine({ kMin.x, kMin.y }, { kMin.x, kMax.y }, hi, 1.2f);
+    draw->AddLine({ kMin.x, kMax.y }, { kMax.x, kMax.y }, lo, 1.2f);
+    draw->AddLine({ kMax.x, kMin.y }, { kMax.x, kMax.y }, lo, 1.2f);
+
+    if (depth > 0.12f)
+        draw->AddRect(pos, max, theme.lcdAccent.ToImU32(depth * 0.85f), 2.0f * scale, 0, 1.2f * scale);
 
     // Top LED bar (signature look from winamp-skin/preview.png!)
-    const ImU32 ledCol = active ? theme.lcdAccent.ToImU32(1.0f) : theme.vuOff.ToImU32(1.0f);
+    const ImU32 ledCol = depth > 0.15f
+        ? theme.textHighlight.ToImU32(1.0f)
+        : (active ? theme.lcdAccent.ToImU32(1.0f) : theme.vuOff.ToImU32(1.0f));
     draw->AddRectFilled(
-        { pos.x + 4.0f * scale, pos.y + 3.0f * scale },
-        { max.x - 4.0f * scale, pos.y + 5.5f * scale },
+        { kMin.x + 4.0f * scale, kMin.y + 2.5f * scale },
+        { kMax.x - 4.0f * scale, kMin.y + 5.0f * scale },
         ledCol);
 
     const ImVec2 ts = ImGui::CalcTextSize(label);
     draw->AddText(
-        { pos.x + (size.x - ts.x) * 0.5f, pos.y + (size.y - ts.y) * 0.5f + 2.0f * scale },
-        active ? theme.lcdFg.ToImU32(1.0f) : theme.btnFg.ToImU32(0.85f),
+        { kMin.x + (kMax.x - kMin.x - ts.x) * 0.5f, kMin.y + (kMax.y - kMin.y - ts.y) * 0.5f + 2.0f * scale },
+        (depth > 0.2f) ? theme.textHighlight.ToImU32(1.0f) : (active ? theme.lcdFg.ToImU32(1.0f) : theme.btnFg.ToImU32(0.85f)),
         label);
 
     return clicked;

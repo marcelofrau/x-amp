@@ -93,6 +93,9 @@ foreach(size 16 24 32 48 256)
 endforeach()
 
 set(font_assets
+    "Assets/fonts/ChakraPetch-SemiBold.ttf"
+    "Assets/fonts/ChakraPetch-Bold.ttf"
+    "Assets/fonts/ChakraPetch-OFL.txt"
     "Assets/fonts/Lato-Medium.ttf"
     "Assets/fonts/OFL.txt"
 )

@@ -1,12 +1,69 @@
 #include "GamepadGlyphs.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
+#include <cstring>
 
 namespace XAmp::UI
 {
 namespace
 {
+ImFont* BoldGlyphFont() noexcept
+{
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.Fonts && io.Fonts->Fonts.Size > 1 && io.Fonts->Fonts[1])
+        return io.Fonts->Fonts[1];
+    return ImGui::GetFont();
+}
+
+// Draws text centered by the true visual ink bounding box of its glyphs (not full line height with descenders!),
+// guaranteeing sub-pixel optical centering inside circular Xbox face buttons and shoulder pills.
+void DrawCenteredGlyphLabel(
+    ImDrawList* draw,
+    ImVec2 center,
+    float fontSize,
+    ImU32 col,
+    const char* text)
+{
+    ImFont* font = BoldGlyphFont();
+    if (!font || !text || !*text || font->FontSize <= 0.0f)
+        return;
+
+    const float fontScale = fontSize / font->FontSize;
+    float penX = 0.0f;
+    float minX = FLT_MAX;
+    float maxX = -FLT_MAX;
+    float minY = FLT_MAX;
+    float maxY = -FLT_MAX;
+
+    for (const char* p = text; *p != '\0'; ++p)
+    {
+        const ImFontGlyph* g = font->FindGlyph(static_cast<ImWchar>(static_cast<unsigned char>(*p)));
+        if (!g)
+            continue;
+        if (g->Visible)
+        {
+            minX = std::min(minX, penX + g->X0 * fontScale);
+            maxX = std::max(maxX, penX + g->X1 * fontScale);
+            minY = std::min(minY, g->Y0 * fontScale);
+            maxY = std::max(maxY, g->Y1 * fontScale);
+        }
+        penX += g->AdvanceX * fontScale;
+    }
+
+    if (minX > maxX || minY > maxY)
+    {
+        const ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+        draw->AddText(font, fontSize, { std::round(center.x - ts.x * 0.5f), std::round(center.y - ts.y * 0.5f) }, col, text);
+        return;
+    }
+
+    const float drawX = std::round(center.x - (minX + maxX) * 0.5f);
+    const float drawY = std::round(center.y - (minY + maxY) * 0.5f);
+    draw->AddText(font, fontSize, { drawX, drawY }, col, text);
+}
+
 float DrawFaceButton(
     ImDrawList* draw,
     ImVec2 pos,
@@ -17,16 +74,16 @@ float DrawFaceButton(
     ImU32 textCol)
 {
     const float r = h * 0.46f;
-    const ImVec2 c{ pos.x + r, pos.y + h * 0.5f };
+    const ImVec2 c{ std::round(pos.x + r), std::round(pos.y + h * 0.5f) };
 
-    // Soft outer shadow + glossy circular button + top highlight arc
-    draw->AddCircleFilled({ c.x, c.y + 1.5f }, r, IM_COL32(0, 0, 0, 140), 20);
-    draw->AddCircleFilled(c, r, fillCol, 20);
-    draw->AddCircleFilled({ c.x, c.y - r * 0.28f }, r * 0.58f, IM_COL32(255, 255, 255, 38), 16);
-    draw->AddCircle(c, r, rimCol, 20, 1.5f);
+    // Soft outer shadow + glossy circular button + subtle top specular highlight
+    draw->AddCircleFilled({ c.x, c.y + 1.5f }, r, IM_COL32(0, 0, 0, 145), 24);
+    draw->AddCircleFilled(c, r, fillCol, 24);
+    draw->AddCircleFilled({ c.x, c.y - r * 0.28f }, r * 0.56f, IM_COL32(255, 255, 255, 36), 18);
+    draw->AddCircle(c, r, rimCol, 24, 1.5f);
 
-    const ImVec2 ts = ImGui::CalcTextSize(letter);
-    draw->AddText({ c.x - ts.x * 0.5f, c.y - ts.y * 0.5f - 0.5f }, textCol, letter);
+    const float fontSize = std::max(11.0f, h * 0.62f);
+    DrawCenteredGlyphLabel(draw, c, fontSize, textCol, letter);
     return r * 2.0f;
 }
 
@@ -38,11 +95,13 @@ float DrawShoulderPill(
     bool isTrigger,
     const Theme& theme)
 {
-    const ImVec2 ts = ImGui::CalcTextSize(text);
-    const float w = std::max(h * 1.15f, ts.x + h * 0.52f);
+    ImFont* font = BoldGlyphFont();
+    const float fontSize = std::max(10.0f, h * 0.52f);
+    const ImVec2 ts = font ? font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text) : ImGui::CalcTextSize(text);
+    const float w = std::max(h * 1.16f, ts.x + h * 0.50f);
     const float padY = h * 0.08f;
-    const ImVec2 min{ pos.x, pos.y + padY };
-    const ImVec2 max{ pos.x + w, pos.y + h - padY };
+    const ImVec2 min{ std::round(pos.x), std::round(pos.y + padY) };
+    const ImVec2 max{ std::round(pos.x + w), std::round(pos.y + h - padY) };
     const float rounding = isTrigger ? (h * 0.34f) : (h * 0.22f);
 
     draw->AddRectFilled({ min.x, min.y + 1.5f }, { max.x, max.y + 1.5f }, IM_COL32(0, 0, 0, 130), rounding);
@@ -54,8 +113,9 @@ float DrawShoulderPill(
         rounding);
     draw->AddRect(min, max, theme.bevelHi.ToImU32(0.95f), rounding, 0, 1.3f);
 
-    draw->AddText({ min.x + (w - ts.x) * 0.5f, pos.y + (h - ts.y) * 0.5f }, theme.textHighlight.ToImU32(1.0f), text);
-    return w;
+    const ImVec2 center{ (min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f };
+    DrawCenteredGlyphLabel(draw, center, fontSize, theme.textHighlight.ToImU32(1.0f), text);
+    return max.x - min.x;
 }
 
 float DrawDPadIcon(
@@ -67,7 +127,7 @@ float DrawDPadIcon(
     const Theme& theme)
 {
     const float sz = h * 0.92f;
-    const ImVec2 c{ pos.x + sz * 0.5f, pos.y + h * 0.5f };
+    const ImVec2 c{ std::round(pos.x + sz * 0.5f), std::round(pos.y + h * 0.5f) };
     const float arm = sz * 0.46f;
     const float thick = sz * 0.16f;
 
@@ -75,14 +135,10 @@ float DrawDPadIcon(
     const ImU32 hiCol = theme.lcdAccent.ToImU32(1.0f);
     const ImU32 rimCol = theme.bevelHi.ToImU32(0.95f);
 
-    // Vertical arm
     draw->AddRectFilled({ c.x - thick, c.y - arm }, { c.x + thick, c.y + arm }, highlightUD ? hiCol : baseCol, 2.0f);
-    // Horizontal arm
     draw->AddRectFilled({ c.x - arm, c.y - thick }, { c.x + arm, c.y + thick }, highlightLR ? hiCol : baseCol, 2.0f);
-    // Outlines
     draw->AddRect({ c.x - thick, c.y - arm }, { c.x + thick, c.y + arm }, rimCol, 2.0f, 0, 1.1f);
     draw->AddRect({ c.x - arm, c.y - thick }, { c.x + arm, c.y + thick }, rimCol, 2.0f, 0, 1.1f);
-    // Center dot
     draw->AddCircleFilled(c, thick * 0.55f, theme.lcdBg.ToImU32(1.0f), 10);
     return sz;
 }
@@ -96,24 +152,26 @@ float DrawStickIcon(
     const Theme& theme)
 {
     const float r = h * 0.46f;
-    const ImVec2 c{ pos.x + r, pos.y + h * 0.5f };
+    const ImVec2 c{ std::round(pos.x + r), std::round(pos.y + h * 0.5f) };
 
-    draw->AddCircleFilled({ c.x, c.y + 1.5f }, r, IM_COL32(0, 0, 0, 140), 20);
-    draw->AddCircleFilled(c, r, theme.chassisAlt.ToImU32(1.0f), 20);
-    draw->AddCircle(c, r, pressedStyle ? theme.lcdAccent.ToImU32(1.0f) : theme.bevelHi.ToImU32(0.95f), 20, 1.5f);
-    draw->AddCircle(c, r * 0.68f, theme.bevelHi.ToImU32(0.55f), 16, 1.0f);
+    draw->AddCircleFilled({ c.x, c.y + 1.5f }, r, IM_COL32(0, 0, 0, 140), 24);
+    draw->AddCircleFilled(c, r, theme.chassisAlt.ToImU32(1.0f), 24);
+    draw->AddCircle(c, r, pressedStyle ? theme.lcdAccent.ToImU32(1.0f) : theme.bevelHi.ToImU32(0.95f), 24, 1.5f);
+    draw->AddCircle(c, r * 0.72f, theme.bevelHi.ToImU32(0.45f), 18, 1.0f);
 
-    const ImVec2 ts = ImGui::CalcTextSize(tag);
-    draw->AddText({ c.x - ts.x * 0.5f, c.y - ts.y * 0.5f }, theme.textHighlight.ToImU32(1.0f), tag);
+    const bool twoChars = (tag && std::strlen(tag) >= 2);
+    const float fontSize = std::max(10.0f, h * (twoChars ? 0.48f : 0.56f));
+    DrawCenteredGlyphLabel(draw, c, fontSize, theme.textHighlight.ToImU32(1.0f), tag);
     return r * 2.0f;
 }
 
 float DrawViewIcon(ImDrawList* draw, ImVec2 pos, float h, const Theme& theme)
 {
     const float r = h * 0.46f;
-    const ImVec2 c{ pos.x + r, pos.y + h * 0.5f };
-    draw->AddCircleFilled(c, r, theme.btnBg.ToImU32(1.0f), 20);
-    draw->AddCircle(c, r, theme.bevelHi.ToImU32(0.95f), 20, 1.3f);
+    const ImVec2 c{ std::round(pos.x + r), std::round(pos.y + h * 0.5f) };
+    draw->AddCircleFilled({ c.x, c.y + 1.5f }, r, IM_COL32(0, 0, 0, 140), 24);
+    draw->AddCircleFilled(c, r, theme.btnBg.ToImU32(1.0f), 24);
+    draw->AddCircle(c, r, theme.bevelHi.ToImU32(0.95f), 24, 1.3f);
 
     const float bw = r * 0.62f;
     const float bh = r * 0.52f;
@@ -127,9 +185,10 @@ float DrawViewIcon(ImDrawList* draw, ImVec2 pos, float h, const Theme& theme)
 float DrawMenuIcon(ImDrawList* draw, ImVec2 pos, float h, const Theme& theme)
 {
     const float r = h * 0.46f;
-    const ImVec2 c{ pos.x + r, pos.y + h * 0.5f };
-    draw->AddCircleFilled(c, r, theme.btnBg.ToImU32(1.0f), 20);
-    draw->AddCircle(c, r, theme.bevelHi.ToImU32(0.95f), 20, 1.3f);
+    const ImVec2 c{ std::round(pos.x + r), std::round(pos.y + h * 0.5f) };
+    draw->AddCircleFilled({ c.x, c.y + 1.5f }, r, IM_COL32(0, 0, 0, 140), 24);
+    draw->AddCircleFilled(c, r, theme.btnBg.ToImU32(1.0f), 24);
+    draw->AddCircle(c, r, theme.bevelHi.ToImU32(0.95f), 24, 1.3f);
 
     const float hw = r * 0.48f;
     const float gap = r * 0.30f;
@@ -221,21 +280,24 @@ void DrawGamepadLegendBar(
     draw->AddLine({ min.x, min.y + 1.5f }, { max.x, min.y + 1.5f }, theme.lcdAccent.ToImU32(0.28f), 1.0f);
 
     const float barH = max.y - min.y;
+    const float barCenterY = (min.y + max.y) * 0.5f;
     const float glyphH = std::clamp(barH * 0.68f, 20.0f, 32.0f);
     const float glyphY = min.y + (barH - glyphH) * 0.5f;
-    const float textY = min.y + (barH - ImGui::GetTextLineHeight()) * 0.5f;
+    const float textY = std::round(barCenterY - ImGui::GetTextLineHeight() * 0.5f);
 
     float rightLimit = max.x - 16.0f * scale;
     if (rightBadge && *rightBadge)
     {
-        const ImVec2 bTs = ImGui::CalcTextSize(rightBadge);
+        ImFont* boldFont = BoldGlyphFont();
+        const float badgeFontSize = ImGui::GetFontSize() * 0.92f;
+        const ImVec2 bTs = boldFont ? boldFont->CalcTextSizeA(badgeFontSize, FLT_MAX, 0.0f, rightBadge) : ImGui::CalcTextSize(rightBadge);
         const float pillW = bTs.x + 22.0f * scale;
         const float pillH = barH * 0.64f;
-        const ImVec2 pMin{ max.x - 16.0f * scale - pillW, min.y + (barH - pillH) * 0.5f };
-        const ImVec2 pMax{ pMin.x + pillW, pMin.y + pillH };
+        const ImVec2 pMin{ std::round(max.x - 16.0f * scale - pillW), std::round(barCenterY - pillH * 0.5f) };
+        const ImVec2 pMax{ std::round(pMin.x + pillW), std::round(pMin.y + pillH) };
         draw->AddRectFilled(pMin, pMax, theme.lcdBg.ToImU32(0.92f), 4.0f * scale);
         draw->AddRect(pMin, pMax, theme.lcdAccent.ToImU32(0.75f), 4.0f * scale, 0, 1.2f);
-        draw->AddText({ pMin.x + 11.0f * scale, min.y + (barH - bTs.y) * 0.5f }, theme.lcdAccent.ToImU32(1.0f), rightBadge);
+        DrawCenteredGlyphLabel(draw, { (pMin.x + pMax.x) * 0.5f, (pMin.y + pMax.y) * 0.5f }, badgeFontSize, theme.lcdAccent.ToImU32(1.0f), rightBadge);
         rightLimit = pMin.x - 16.0f * scale;
     }
 
@@ -243,14 +305,14 @@ void DrawGamepadLegendBar(
     for (const LegendHint& hint : hints)
     {
         const ImVec2 ts = ImGui::CalcTextSize(hint.label);
-        const float estW = glyphH * 1.4f + ts.x + 24.0f * scale;
+        const float estW = glyphH * 1.4f + ts.x + 22.0f * scale;
         if (x + estW > rightLimit)
             break;
 
         const float gw = DrawXboxGlyph(draw, { x, glyphY }, glyphH, hint.glyph, theme);
         x += gw + 7.0f * scale;
-        draw->AddText({ x, textY }, theme.textPrimary.ToImU32(0.95f), hint.label);
-        x += ts.x + 20.0f * scale;
+        draw->AddText({ std::round(x), textY }, theme.textPrimary.ToImU32(0.95f), hint.label);
+        x += ts.x + 18.0f * scale;
     }
 }
 }
