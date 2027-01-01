@@ -1,3 +1,5 @@
+![X-Amp](docs/social-preview.jpg)
+
 # X-Amp
 
 **A music and video player for your Xbox, in the spirit of Winamp.** It is made for the sofa: everything is done with the controller, and the music fills the TV with visualizers.
