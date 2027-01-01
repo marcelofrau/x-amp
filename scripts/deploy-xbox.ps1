@@ -17,7 +17,8 @@ param(
     [int]$PortalPort,
     [PSCredential]$Credential,
     [switch]$SkipCertificateCheck,
-    [switch]$Build
+    [switch]$Build,
+    [switch]$NoBump
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,7 +48,11 @@ if (-not $Credential) {
     $Credential = [PSCredential]::new($user, (ConvertTo-SecureString $password -AsPlainText -Force))
 }
 
-if ($Build) { & (Join-Path $PSScriptRoot 'package.ps1') -Configuration $Configuration }
+if ($Build) {
+    $pkgArgs = @{ Configuration = $Configuration }
+    if ($NoBump) { $pkgArgs['NoBump'] = $true }
+    & (Join-Path $PSScriptRoot 'package.ps1') @pkgArgs
+}
 [xml]$manifest = Get-Content -Raw (Join-Path $repoRoot 'X-Amp\Package.appxmanifest')
 $identity = $manifest.Package.Identity
 $suffix = if ($Configuration -eq 'Debug') { '_Debug' } else { '' }

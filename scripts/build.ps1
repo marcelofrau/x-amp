@@ -29,4 +29,7 @@ $testExe = Join-Path $testBuild "X-Amp.Tests\$Configuration\X-Amp.Tests.exe"
 & $testExe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+[xml]$manifest = Get-Content -Raw (Join-Path $repoRoot 'X-Amp\Package.appxmanifest')
+Invoke-XAmpArtifactCleanup -Configuration $Configuration -Platform $Platform -CurrentVersion $manifest.Package.Identity.Version -Keep 3
+
 Write-Host "Build and tests succeeded." -ForegroundColor Green
