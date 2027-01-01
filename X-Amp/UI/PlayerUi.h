@@ -34,6 +34,7 @@ enum class ModalKind : std::uint8_t
     Preferences,
     M0Diagnostics,
     XFilesImport,
+    VisualizerPicker,
 };
 
 struct VideoSurfaceInfo
@@ -58,6 +59,7 @@ struct KeyActions
     bool mute = false;
     bool cycleTheme = false;
     bool cycleVis = false;
+    bool openVisPicker = false;
     int selectVis = -1; // 0..3
     bool toggleFullscreen = false;
     bool toggleEqOverlay = false;
@@ -159,6 +161,12 @@ private:
     void PollXFilesImport();
     void RenderXFilesImport(float width, float height, float scale);
 
+    void OpenVisualizerPicker();
+    void HandleVisualizerPickerInput(const Core::GamepadFrameState& pad, const KeyActions& keys);
+    void RenderVisualizerPicker(std::uint32_t width, std::uint32_t height, float scale);
+    void PickRandomVisualizer(int categoryIdx = -1);
+    void CycleVisAutoCycleInterval();
+
     enum class DeckButton : std::size_t
     {
         Prev = 0,
@@ -245,6 +253,7 @@ private:
     std::vector<Core::BrowserEntry> m_browserEntries;
     std::size_t m_browserSelected = 0;
     std::string m_browserStatus;
+    void BrowserGoUp();
     std::string m_pendingRecursiveFolder;
 
     // Modal menus cursor & playlist multi-select mode (initiated from Manage Playlist menu)
@@ -252,6 +261,13 @@ private:
     int m_menuCursor = 0;
     int m_prefsCursor = 0;
     int m_trackMenuCursor = 0;
+    int m_visPickerCategory = 0;
+    int m_visPickerCursor = 0;
+    bool m_visPickerScrollNeeded = false;
+    std::uint8_t m_visPickerInitialMode = 0;
+    bool m_visPickerInitialPreferVideo = false;
+    float m_visAutoCycleTimer = 0.0f;
+    std::uint32_t m_visRng = 0xC0FFEE42u;
     bool m_multiSelectMode = false;
     std::set<std::size_t> m_multiSelected;
 
@@ -299,6 +315,8 @@ private:
     VisualFxState m_fx{};
     ModalKind m_lastModal = ModalKind::None;
     float m_modalAnim = 0.0f;
+    float m_dockLeft = 0.0f;
+    float m_dockSlide = 0.0f; // 0..1, player dock moved left to sit beside a right-hand flyout
     float m_stageFlash = 0.0f;
     float m_toastAlpha = 0.0f;
     std::string m_toastText;
@@ -320,6 +338,10 @@ private:
     };
     void DiscoverSkins();
     void CycleThemeOrSkin(int step);
+    [[nodiscard]] bool RightFlyoutOpen() const noexcept;
+    [[nodiscard]] bool PlayerStaysActive() const noexcept;
+    [[nodiscard]] float WinampScale(float uiScale) const noexcept;
+    void CycleSkinDisplay(int step);
     bool ApplyWinampSkinById(std::string_view skinId, bool showToast);
 
     std::string m_packagedSkinsDir;

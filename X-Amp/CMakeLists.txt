@@ -33,7 +33,14 @@ set_property(TARGET XAmpImGui PROPERTY
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 target_link_libraries(XAmpImGui PRIVATE d3d12 d3dcompiler dxgi)
 
+file(GLOB visual_sources CONFIGURE_DEPENDS
+    "Visuals/*.cpp" "Visuals/*.h" "Visuals/XFiles/*.cpp" "Visuals/XFiles/*.h" "Visuals/Pulsr/*.cpp" "Visuals/Pulsr/*.h")
+file(GLOB ported_sources CONFIGURE_DEPENDS "Visuals/XFiles/*.cpp")
+# Code carried over from C#, whose implicit narrowing /W4 objects to.
+set_source_files_properties(${ported_sources} Visuals/XFilesStage.cpp PROPERTIES COMPILE_OPTIONS "/W0")
+
 add_executable(X-Amp WIN32
+    ${visual_sources}
     App/App.cpp
     Audio/AudioEngine.cpp
     Audio/AudioEngine.h
@@ -74,6 +81,8 @@ add_executable(X-Amp WIN32
     Platform/Logger.h
     Platform/ProbeServer.cpp
     Platform/ProbeServer.h
+    Platform/VisualHost.cpp
+    Platform/VisualHost.h
     Platform/Win32FileSystem.cpp
     Platform/Win32FileSystem.h
     Platform/XFilesImport.cpp
@@ -83,6 +92,7 @@ add_executable(X-Amp WIN32
     UI/M0DebugOverlay.cpp
     UI/M0DebugOverlay.h
     UI/PlayerUi.cpp
+    UI/PlayerUi.VisualizerPicker.cpp
     UI/PlayerUi.WinampSkin.cpp
     UI/PlayerUi.XFilesImport.cpp
     UI/PlayerUi.h
@@ -117,6 +127,8 @@ set(font_assets
     "Assets/fonts/OFL.txt"
 )
 
+# pulsrweb's looks (scripts/port-pulsr-visualizers.ps1).
+file(GLOB pulsr_assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "Assets/pulsr/*")
 file(GLOB skin_assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "Assets/skins/*.wsz")
 
 set(ffmpeg_dlls
@@ -127,7 +139,7 @@ set(ffmpeg_dlls
     "${XAMP_FFMPEG_X64}/swscale-9.dll"
 )
 
-target_sources(X-Amp PRIVATE ${visual_assets} ${font_assets} ${skin_assets} ${ffmpeg_dlls})
+target_sources(X-Amp PRIVATE ${visual_assets} ${font_assets} ${skin_assets} ${pulsr_assets} ${ffmpeg_dlls})
 set_source_files_properties(${visual_assets} PROPERTIES
     VS_DEPLOYMENT_CONTENT 1
     VS_DEPLOYMENT_LOCATION "Assets"
@@ -139,6 +151,10 @@ set_source_files_properties(${font_assets} PROPERTIES
 set_source_files_properties(${skin_assets} PROPERTIES
     VS_DEPLOYMENT_CONTENT 1
     VS_DEPLOYMENT_LOCATION "Assets/skins"
+)
+set_source_files_properties(${pulsr_assets} PROPERTIES
+    VS_DEPLOYMENT_CONTENT 1
+    VS_DEPLOYMENT_LOCATION "Assets/pulsr"
 )
 foreach(dll IN LISTS ffmpeg_dlls)
     get_filename_component(dll_name "${dll}" NAME)
@@ -169,9 +185,15 @@ target_link_libraries(X-Amp PRIVATE
     "${XAMP_FFMPEG_X64}/avutil.lib"
     "${XAMP_FFMPEG_X64}/swresample.lib"
     "${XAMP_FFMPEG_X64}/swscale.lib"
+    chakrart
+    d2d1
+    d3d11
     d3d12
     d3dcompiler
+    dwrite
     dxgi
+    dxguid
+    windowscodecs
     ws2_32
     xaudio2
     windowsapp

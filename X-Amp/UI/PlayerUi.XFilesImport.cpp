@@ -21,11 +21,48 @@ constexpr std::array kScopeLabels{
 
 std::optional<VisualizerMode> ImportVisualizer(const winrt::hstring& name)
 {
-    // Map comparable modes only; X-Files has a different visualizer catalog.
-    if (name == L"Default")
-        return VisualizerMode::WinampFft;
-    if (name == L"RetroOscilloscope" || name == L"Waveform")
-        return VisualizerMode::CrtScope;
+    if (name == L"Default") return VisualizerMode::WinampFft;
+    if (name == L"RadialSpectrum") return VisualizerMode::XfRadialSpectrum;
+    if (name == L"Waveform") return VisualizerMode::XfWaveform;
+    if (name == L"Plasma") return VisualizerMode::XfPlasma;
+    if (name == L"Starfield") return VisualizerMode::XfStarfield;
+    if (name == L"SpiralSpectrum") return VisualizerMode::XfSpiralSpectrum;
+    if (name == L"MirrorTunnel") return VisualizerMode::XfMirrorTunnel;
+    if (name == L"FireParticles") return VisualizerMode::XfFireParticles;
+    if (name == L"Lissajous") return VisualizerMode::XfLissajous;
+    if (name == L"TerrainGenerator") return VisualizerMode::XfTerrainGenerator;
+    if (name == L"OrbitingCircles") return VisualizerMode::XfOrbitingCircles;
+    if (name == L"IsometricEqualizer") return VisualizerMode::XfIsometricEqualizer;
+    if (name == L"NeonGlare") return VisualizerMode::XfNeonGlare;
+    if (name == L"Kaleidoscope") return VisualizerMode::XfKaleidoscope;
+    if (name == L"ParticleBurst") return VisualizerMode::XfParticleBurst;
+    if (name == L"RipplePulse") return VisualizerMode::XfRipplePulse;
+    if (name == L"FeedbackTrail") return VisualizerMode::XfFeedbackTrail;
+    if (name == L"VoxelMatrix") return VisualizerMode::XfVoxelMatrix;
+    if (name == L"AnalogVUMeter") return VisualizerMode::XfAnalogVuMeter;
+    if (name == L"CircularRadialSpectrum") return VisualizerMode::XfCircularRadialSpectrum;
+    if (name == L"RetroOscilloscope") return VisualizerMode::XfRetroOscilloscope;
+    if (name == L"InfernoCore") return VisualizerMode::XfInfernoCore;
+    if (name == L"WaveformTunnel") return VisualizerMode::XfWaveformTunnel;
+    if (name == L"GeissFluid") return VisualizerMode::XfGeiss;
+    if (name == L"Xbox360Boot") return VisualizerMode::XfXbox360Boot;
+    if (name == L"InvertedBars") return VisualizerMode::XfInvertedBars;
+    if (name == L"ThreeDO") return VisualizerMode::XfThreeDO;
+    if (name == L"ThreeDWave") return VisualizerMode::XfThreeDWave;
+    if (name == L"ComancheTerrain") return VisualizerMode::XfComanche;
+    if (name == L"SynthwaveVuMeter") return VisualizerMode::XfSynthwaveVuMeter;
+    if (name == L"ClassicVUMeter") return VisualizerMode::XfClassicVuMeter;
+    if (name == L"NightCity") return VisualizerMode::XfNightCity;
+    if (name == L"NeonHarbor") return VisualizerMode::XfNeonHarbor;
+    if (name == L"BokehDusk") return VisualizerMode::XfBokehDusk;
+    if (name == L"FireflyBokeh") return VisualizerMode::XfFireflyBokeh;
+    if (name == L"LightTrails") return VisualizerMode::XfLightTrails;
+    if (name == L"CrystalCave") return VisualizerMode::XfCrystalCave;
+    if (name == L"VoxelCanyon") return VisualizerMode::XfVoxelCanyon;
+    if (name == L"VoxelArchipelago") return VisualizerMode::XfFloatingVoxelIsland;
+    if (name == L"LowPolyPeaks") return VisualizerMode::XfLowPolyMountains;
+    if (name == L"ThreeDOClassic") return VisualizerMode::XfThreeDOClassic;
+    if (name == L"RealTunnel") return VisualizerMode::XfRealTunnel;
     return std::nullopt;
 }
 }

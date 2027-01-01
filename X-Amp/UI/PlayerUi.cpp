@@ -200,7 +200,10 @@ bool PlayerUi::ApplyWinampSkinById(std::string_view skinId, bool showToast)
     const std::span<const std::uint8_t> bytes(
         reinterpret_cast<const std::uint8_t*>(raw->data()),
         raw->size());
-    const std::uint32_t atlasScale = m_settings.skinNearestFilter ? 2u : 1u;
+    // 3x sampled at 1.5x (and 2x at 2x) is an exact area filter: crisp pixels, soft only where they meet.
+    const std::uint32_t atlasScale = (m_settings.skinSmoothFilter || m_settings.skinScalePct <= 100u)
+        ? 1u
+        : (m_settings.skinScalePct >= 200u ? 2u : 3u);
     if (!Core::LoadWinampSkinFromBytes(bytes, found->displayName, loaded, &err, atlasScale))
     {
         Platform::Logger::Warn("ui", "failed to load Winamp skin " + found->id + ": " + err);
@@ -273,6 +276,38 @@ void PlayerUi::CycleThemeOrSkin(int step)
     }
 }
 
+bool PlayerUi::RightFlyoutOpen() const noexcept
+{
+    return m_modal == ModalKind::MainMenu || m_modal == ModalKind::PlaylistActions ||
+        m_modal == ModalKind::AudioTracks || m_modal == ModalKind::SubtitleTracks;
+}
+
+bool PlayerUi::PlayerStaysActive() const noexcept
+{
+    return m_modal == ModalKind::None || m_modal == ModalKind::Preferences ||
+        m_modal == ModalKind::VisualizerPicker || RightFlyoutOpen();
+}
+
+float PlayerUi::WinampScale(float uiScale) const noexcept
+{
+    return static_cast<float>(m_settings.skinScalePct) / 100.0f * uiScale;
+}
+
+void PlayerUi::CycleSkinDisplay(int step)
+{
+    // 1x, 1.5x Sharp, 1.5x Smooth, 2x Sharp, 2x Smooth (the filter makes no difference at 1x)
+    constexpr int kModes = 5;
+    int mode = 0;
+    if (m_settings.skinScalePct > 100u)
+        mode = (m_settings.skinScalePct >= 200u ? 3 : 1) + (m_settings.skinSmoothFilter ? 1 : 0);
+    mode = (mode + kModes + step) % kModes;
+    m_settings.skinScalePct = mode == 0 ? 100u : (mode >= 3 ? 200u : 150u);
+    m_settings.skinSmoothFilter = mode == 2 || mode == 4;
+    m_configDirty = true;
+    if (!m_settings.skinName.empty())
+        ApplyWinampSkinById(m_settings.skinName, false);
+}
+
 void PlayerUi::ShowToast(std::string text, bool isError, float durationSec)
 {
     m_toastText = std::move(text);
@@ -315,7 +350,7 @@ void PlayerUi::Initialize()
     }
 
     SyncProbeSnapshot();
-    TriggerVisualizerOsd(VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % 4u)));
+    TriggerVisualizerOsd(VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % Core::kVisualizerCount)));
 }
 
 PlayerUi::ProbeUiState PlayerUi::SnapshotProbeUiState() const
@@ -682,11 +717,12 @@ void PlayerUi::TriggerVisualizerOsd(std::string text)
 void PlayerUi::CycleStageView(bool hasVideo, int direction)
 {
     const int dir = direction >= 0 ? 1 : -1;
+    const int totalVis = static_cast<int>(Core::kVisualizerCount);
     if (hasVideo)
     {
-        // Order: Video (-1) <-> FFT (0) <-> CRT (1) <-> WFL (2) <-> TRK (3)
-        int slot = m_preferVideoView ? 0 : (static_cast<int>(m_settings.visMode % 4u) + 1);
-        slot = (slot + 5 + dir) % 5;
+        const int totalSlots = totalVis + 1;
+        int slot = m_preferVideoView ? 0 : (static_cast<int>(m_settings.visMode % Core::kVisualizerCount) + 1);
+        slot = (slot + totalSlots + dir) % totalSlots;
         if (slot == 0)
         {
             m_preferVideoView = true;
@@ -699,14 +735,16 @@ void PlayerUi::CycleStageView(bool hasVideo, int direction)
             m_settings.visMode = static_cast<std::uint8_t>(slot - 1);
             m_configDirty = true;
             m_stageFlash = 1.0f;
+            m_visAutoCycleTimer = 0.0f;
             TriggerVisualizerOsd(VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode)));
         }
     }
     else
     {
-        m_settings.visMode = static_cast<std::uint8_t>((m_settings.visMode + 4 + dir) % 4);
+        m_settings.visMode = static_cast<std::uint8_t>((static_cast<int>(m_settings.visMode % Core::kVisualizerCount) + totalVis + dir) % totalVis);
         m_configDirty = true;
         m_stageFlash = 1.0f;
+        m_visAutoCycleTimer = 0.0f;
         TriggerVisualizerOsd(VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode)));
     }
 }
@@ -747,6 +785,43 @@ void PlayerUi::RefreshBrowserDir()
     }
 }
 
+void PlayerUi::BrowserGoUp()
+{
+    std::string child = m_browserDir;
+    const std::string parent = Core::ParentDirectoryPath(m_browserDir);
+    if (parent.empty())
+    {
+        m_browserInDrives = true;
+        m_browserDir.clear();
+    }
+    else
+    {
+        m_browserDir = parent;
+        m_settings.lastBrowserDir = m_browserDir;
+        m_configDirty = true;
+    }
+    RefreshBrowserDir();
+
+    const auto trimSlash = [](std::string& s) {
+        while (!s.empty() && (s.back() == '\\' || s.back() == '/'))
+            s.pop_back();
+    };
+    trimSlash(child);
+    for (std::size_t i = 0; i < m_browserEntries.size(); ++i)
+    {
+        const auto& entry = m_browserEntries[i];
+        if (entry.kind != Core::BrowserEntryKind::Dir && entry.kind != Core::BrowserEntryKind::Drive)
+            continue;
+        std::string path = m_browserInDrives ? entry.pathToken : Core::JoinWindowsPath(m_browserDir, entry.pathToken);
+        trimSlash(path);
+        if (path == child)
+        {
+            m_browserSelected = i;
+            break;
+        }
+    }
+}
+
 void PlayerUi::EnterBrowserSelected()
 {
     if (m_browserSelected >= m_browserEntries.size())
@@ -756,22 +831,8 @@ void PlayerUi::EnterBrowserSelected()
     switch (entry.kind)
     {
     case Core::BrowserEntryKind::Parent:
-    {
-        const std::string parent = Core::ParentDirectoryPath(m_browserDir);
-        if (parent.empty())
-        {
-            m_browserInDrives = true;
-            m_browserDir.clear();
-        }
-        else
-        {
-            m_browserDir = parent;
-            m_settings.lastBrowserDir = m_browserDir;
-            m_configDirty = true;
-        }
-        RefreshBrowserDir();
+        BrowserGoUp();
         break;
-    }
     case Core::BrowserEntryKind::Drive:
         m_browserInDrives = false;
         m_browserDir = entry.pathToken;
@@ -893,20 +954,21 @@ void PlayerUi::HandleGlobalInput(
         return;
     }
 
-    // Global transport always available (LB/RB/L3) except inside M0 diagnostics
+    // Dedicated transport keys work everywhere; pad buttons belong to whatever window is open.
     if (m_modal != ModalKind::M0Diagnostics)
     {
-        if (HasButton(pad.pressed, GamepadButton::LeftShoulder) || keys.prevTrack)
+        const bool padDrivesPlayer = m_modal == ModalKind::None && !m_multiSelectMode;
+        if ((padDrivesPlayer && HasButton(pad.pressed, GamepadButton::LeftShoulder)) || keys.prevTrack)
         {
             TriggerDeckPress(DeckButton::Prev);
             PlayPrev();
         }
-        if (HasButton(pad.pressed, GamepadButton::RightShoulder) || keys.nextTrack)
+        if ((padDrivesPlayer && HasButton(pad.pressed, GamepadButton::RightShoulder)) || keys.nextTrack)
         {
             TriggerDeckPress(DeckButton::Next);
             PlayNext(false);
         }
-        if (HasButton(pad.pressed, GamepadButton::LeftThumbstick) || keys.mute)
+        if ((padDrivesPlayer && HasButton(pad.pressed, GamepadButton::LeftThumbstick)) || keys.mute)
         {
             TriggerDeckPress(DeckButton::Mute);
             m_settings.muted = !m_settings.muted;
@@ -1013,13 +1075,19 @@ void PlayerUi::HandleGlobalInput(
         CycleThemeOrSkin(1);
     }
 
+    if (keys.openVisPicker)
+    {
+        OpenVisualizerPicker();
+        return;
+    }
+
     // D-Pad Left/Right & V key: switch visualizer (or toggle Video/Visualizers when video is loaded)
     if (left)
         CycleStageView(snap.hasVideo, -1);
     if (right || keys.cycleVis)
         CycleStageView(snap.hasVideo, 1);
 
-    if (keys.selectVis >= 0 && keys.selectVis < 4)
+    if (keys.selectVis >= 0 && keys.selectVis < static_cast<int>(Core::kVisualizerCount))
     {
         m_preferVideoView = false;
         m_settings.visMode = static_cast<std::uint8_t>(keys.selectVis);
@@ -1245,6 +1313,9 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
 
     switch (m_modal)
     {
+    case ModalKind::VisualizerPicker:
+        HandleVisualizerPickerInput(pad, keys);
+        return;
     case ModalKind::MainMenu:
     {
         const auto snap = m_engine.Snapshot();
@@ -1375,8 +1446,10 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
             }
             case MainAction::Visualizer:
             {
-                const int step = dir != 0 ? dir : 1;
-                CycleStageView(snap.hasVideo, step);
+                if (dir != 0)
+                    CycleStageView(snap.hasVideo, dir);
+                else if (pressA)
+                    OpenVisualizerPicker();
                 break;
             }
             case MainAction::Shuffle:
@@ -1545,19 +1618,7 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
             }
             else
             {
-                const std::string parent = Core::ParentDirectoryPath(m_browserDir);
-                if (parent.empty())
-                {
-                    m_browserInDrives = true;
-                    m_browserDir.clear();
-                }
-                else
-                {
-                    m_browserDir = parent;
-                    m_settings.lastBrowserDir = m_browserDir;
-                    m_configDirty = true;
-                }
-                RefreshBrowserDir();
+                BrowserGoUp();
             }
             return;
         }
@@ -1661,13 +1722,15 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
                 CycleThemeOrSkin(delta);
                 break;
             case 1:
-                m_settings.skinNearestFilter = !m_settings.skinNearestFilter;
-                if (!m_settings.skinName.empty())
-                    ApplyWinampSkinById(m_settings.skinName, false);
-                ShowToast(std::string("Skin Filter: ") + (m_settings.skinNearestFilter ? "Nearest" : "Bilinear"), false, 2.2f);
+                CycleSkinDisplay(delta);
                 break;
             case 2:
-                m_settings.visMode = static_cast<std::uint8_t>((m_settings.visMode + 4 + delta) % 4);
+                if (pressA && !left && !right)
+                {
+                    OpenVisualizerPicker();
+                    return;
+                }
+                m_settings.visMode = static_cast<std::uint8_t>((static_cast<int>(m_settings.visMode % Core::kVisualizerCount) + static_cast<int>(Core::kVisualizerCount) + delta) % static_cast<int>(Core::kVisualizerCount));
                 break;
             case 3:
                 m_modal = ModalKind::Equalizer;
@@ -1794,7 +1857,7 @@ void PlayerUi::RenderVisualizerCanvas(
             draw,
             min,
             max,
-            static_cast<VisualizerMode>(m_settings.visMode % 4u),
+            static_cast<VisualizerMode>(m_settings.visMode % Core::kVisualizerCount),
             m_engine.Analyzer(),
             m_fx,
             theme,
@@ -1838,7 +1901,7 @@ void PlayerUi::RenderCompactDeck(
     float scale)
 {
     const Theme& theme = ActiveTheme();
-    const bool activeChrome = (m_modal == ModalKind::None);
+    const bool activeChrome = PlayerStaysActive();
     Widgets::DrawRackChassis(draw, min, max, theme, activeChrome, scale);
 
     const float titleH = 28.0f * scale;
@@ -2089,13 +2152,13 @@ void PlayerUi::RenderPlaylistDock(
     float scale)
 {
     const Theme& theme = ActiveTheme();
-    const bool activeChrome = (m_modal == ModalKind::None);
+    const bool activeChrome = PlayerStaysActive();
 
     const float pad = 12.0f * scale;
     const float footerH = 30.0f * scale;
     ImVec2 listMin{};
     ImVec2 listMax{};
-    const bool winampSkinned = DrawWinampPlaylistChrome(draw, min, max, 2.0f * scale, listMin, listMax);
+    const bool winampSkinned = DrawWinampPlaylistChrome(draw, min, max, WinampScale(scale), listMin, listMax);
     if (!winampSkinned)
     {
         Widgets::DrawRackChassis(draw, min, max, theme, activeChrome, scale);
@@ -2114,6 +2177,10 @@ void PlayerUi::RenderPlaylistDock(
     ImGui::SetCursorScreenPos({ listMin.x + 4.0f, listMin.y + 4.0f });
     if (ImGui::BeginChild("##PlaylistScroll", { std::max(40.0f, listMax.x - listMin.x - 8.0f), std::max(40.0f, listMax.y - listMin.y - 8.0f) }, false))
     {
+        const bool compact = winampSkinned && m_settings.skinScalePct < 200u;
+        const bool tiny = compact && m_settings.skinScalePct <= 100u;
+        if (compact)
+            ImGui::SetWindowFontScale(tiny ? 0.66f : 0.80f);
         const auto& tracks = m_playlist.Tracks();
         if (tracks.empty())
         {
@@ -2121,7 +2188,7 @@ void PlayerUi::RenderPlaylistDock(
         }
         else
         {
-            const float rowH = std::max(26.0f, 30.0f * scale);
+            const float rowH = tiny ? std::max(16.0f, 19.0f * scale) : compact ? std::max(20.0f, 24.0f * scale) : std::max(26.0f, 30.0f * scale);
             const float itemStep = rowH + ImGui::GetStyle().ItemSpacing.y;
 
             // Automatic scroll whenever the selected playlist row changes via gamepad/keyboard/auto-advance!
@@ -2181,8 +2248,13 @@ void PlayerUi::RenderPlaylistDock(
                         ? theme.playingFg.ToImU32(1.0f)
                         : (isSelected ? theme.selFg.ToImU32(1.0f) : theme.lcdFg.ToImU32(0.92f));
 
+                    // Skins choose their own list background, so derive secondary text from the row colour.
+                    const ImU32 metaCol = winampSkinned
+                        ? ((fg & ~IM_COL32_A_MASK) | (static_cast<ImU32>(isPlayingRow || isSelected ? 220 : 165) << IM_COL32_A_SHIFT))
+                        : (isPlayingRow ? theme.lcdAccent.ToImU32(1.0f) : theme.textMuted.ToImU32(0.95f));
+
                     const std::string durStr = tr.durationSec > 0.0 ? FormatMmSs(tr.durationSec) : "--:--";
-                    const std::string rightText = "[" + tr.codec + "] " + durStr;
+                    const std::string rightText = tiny ? durStr : "[" + tr.codec + "] " + durStr;
                     const ImVec2 rTs = ImGui::CalcTextSize(rightText.c_str());
 
                     char leftText[256]{};
@@ -2213,7 +2285,7 @@ void PlayerUi::RenderPlaylistDock(
                         }
                         else
                         {
-                            dl->AddRect(cbMin, cbMax, theme.textMuted.ToImU32(0.85f), 2.5f * scale, 0, 1.3f);
+                            dl->AddRect(cbMin, cbMax, metaCol, 2.5f * scale, 0, 1.3f);
                         }
                         textStartX += 20.0f * scale;
                     }
@@ -2237,7 +2309,7 @@ void PlayerUi::RenderPlaylistDock(
 
                     dl->AddText(
                         { rPos.x + rW - rTs.x - 6.0f * scale, rPos.y + (rowH - rTs.y) * 0.5f },
-                        isPlayingRow ? theme.lcdAccent.ToImU32(1.0f) : theme.textMuted.ToImU32(0.95f),
+                        metaCol,
                         rightText.c_str());
                 }
             }
@@ -2710,8 +2782,8 @@ void PlayerUi::RenderMainMenuFlyout(std::uint32_t width, std::uint32_t height, f
             ? (std::string("ON · ") + eqPresets[m_settings.eqPreset % eqPresets.size()].name + "  >")
             : "BYPASS  >";
         const std::string visVal = (snap.hasVideo && m_preferVideoView)
-            ? "< Video >"
-            : (std::string("< ") + VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % 4u)) + " >");
+            ? "Video  >"
+            : (std::string(VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % Core::kVisualizerCount))) + "  >");
 
         std::string audioTrackVal = "None";
         if (showVideoTracks)
@@ -2845,7 +2917,7 @@ void PlayerUi::RenderMainMenuFlyout(std::uint32_t width, std::uint32_t height, f
                 case MenuRowAction::Theme:
                     CycleThemeOrSkin(1);
                     break;
-                case MenuRowAction::Visualizer: CycleStageView(snap.hasVideo, 1); break;
+                case MenuRowAction::Visualizer: OpenVisualizerPicker(); break;
                 case MenuRowAction::Shuffle: m_playlist.shuffle = !m_playlist.shuffle; m_configDirty = true; break;
                 case MenuRowAction::Repeat: m_playlist.repeat = Core::NextRepeatMode(m_playlist.repeat); m_configDirty = true; break;
                 case MenuRowAction::Mute: m_settings.muted = !m_settings.muted; m_engine.SetMuted(m_settings.muted); m_configDirty = true; break;
@@ -3281,7 +3353,7 @@ void PlayerUi::ExecutePlaylistMenuItem(int itemIndex)
         m_multiSelectMode = true;
         m_multiSelected.clear();
         m_modal = ModalKind::None;
-        ShowToast("Multi-Select: A toggle · X all · Y remove · B done", false, 3.5f);
+        ShowToast("Multi-Select: A toggle · X all · Y remove · B cancel", false, 3.5f);
         return;
     case 4: // Clear All Tracks
         m_engine.Stop();
@@ -3482,14 +3554,34 @@ void PlayerUi::RenderLegendFooter(
     }
     if (m_modal == ModalKind::Browser)
     {
-        constexpr std::array<LegendHint, 5> kHints = {{
-            { XboxGlyph::A, "Open / Play" },
-            { XboxGlyph::X, "Add File / Folder" },
-            { XboxGlyph::B, "Parent / Close" },
-            { XboxGlyph::LtRt, "Page" },
-            { XboxGlyph::Menu, "Close" },
-        }};
-        DrawGamepadLegendBar(draw, min, max, kHints, "FILE BROWSER", theme, scale);
+        std::vector<LegendHint> hints;
+        if (m_browserSelected < m_browserEntries.size())
+        {
+            switch (m_browserEntries[m_browserSelected].kind)
+            {
+            case Core::BrowserEntryKind::File:
+                hints.push_back({ XboxGlyph::A, "Play" });
+                hints.push_back({ XboxGlyph::X, "Add to Playlist" });
+                break;
+            case Core::BrowserEntryKind::Parent:
+                hints.push_back({ XboxGlyph::A, "Up One Folder" });
+                hints.push_back({ XboxGlyph::X, "Add This Folder" });
+                break;
+            case Core::BrowserEntryKind::Dir:
+                hints.push_back({ XboxGlyph::A, "Open Folder" });
+                hints.push_back({ XboxGlyph::X, "Add Folder" });
+                break;
+            case Core::BrowserEntryKind::Drive:
+                hints.push_back({ XboxGlyph::A, "Open Drive" });
+                hints.push_back({ XboxGlyph::X, "Add Drive" });
+                break;
+            }
+            hints.push_back({ XboxGlyph::LtRt, "Page" });
+        }
+        hints.push_back({ XboxGlyph::B, m_browserInDrives ? "Close" : "Up One Folder" });
+        if (!m_browserInDrives)
+            hints.push_back({ XboxGlyph::Menu, "Close" });
+        DrawGamepadLegendBar(draw, min, max, hints, "FILE EXPLORER", theme, scale);
         return;
     }
     if (m_modal == ModalKind::RecursivePrompt)
@@ -3500,6 +3592,20 @@ void PlayerUi::RenderLegendFooter(
             { XboxGlyph::B, "Cancel" },
         }};
         DrawGamepadLegendBar(draw, min, max, kHints, "ADD FOLDER", theme, scale);
+        return;
+    }
+    if (m_modal == ModalKind::VisualizerPicker)
+    {
+        constexpr std::array<LegendHint, 7> kHints = {{
+            { XboxGlyph::DPadUD, "Preview" },
+            { XboxGlyph::LB, "Prev Cat" },
+            { XboxGlyph::RB, "Next Cat" },
+            { XboxGlyph::A, "Select" },
+            { XboxGlyph::X, "Favorite" },
+            { XboxGlyph::Y, "Random" },
+            { XboxGlyph::B, "Cancel" },
+        }};
+        DrawGamepadLegendBar(draw, min, max, kHints, "VISUALIZERS", theme, scale);
         return;
     }
     if (m_modal == ModalKind::XFilesImport)
@@ -3554,7 +3660,7 @@ void PlayerUi::RenderLegendFooter(
             { XboxGlyph::A, "Toggle" },
             { XboxGlyph::X, "All / None" },
             { XboxGlyph::Y, "Remove Checked" },
-            { XboxGlyph::B, "Done" },
+            { XboxGlyph::B, "Cancel" },
         }};
         const std::string selBadge = "SELECT (" + std::to_string(m_multiSelected.size()) + ")";
         DrawGamepadLegendBar(draw, min, max, kHints, selBadge.c_str(), theme, scale);
@@ -3580,7 +3686,7 @@ void PlayerUi::RenderLegendFooter(
         }
         else
         {
-            rightBadge = VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % 4u));
+            rightBadge = VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % Core::kVisualizerCount));
         }
         DrawGamepadLegendBar(draw, min, max, kHints, rightBadge.c_str(), theme, scale);
         return;
@@ -3617,13 +3723,20 @@ void PlayerUi::RenderActiveModal(
         return;
     }
 
+    if (m_modal == ModalKind::VisualizerPicker)
+    {
+        RenderVisualizerPicker(width, height, scale);
+        return;
+    }
+
     const Theme& theme = ActiveTheme();
     const float w = static_cast<float>(width);
     const float h = static_cast<float>(height);
     const float ease = 1.0f - (1.0f - m_modalAnim) * (1.0f - m_modalAnim) * (1.0f - m_modalAnim);
     const auto dimAlpha = static_cast<std::uint8_t>(std::clamp(ease * 165.0f, 0.0f, 165.0f));
     // Dim behind modal smoothly (on root window draw list, NEVER over modal!)
-    ImGui::GetWindowDrawList()->AddRectFilled({ 0.0f, 0.0f }, { w, h - 50.0f * scale }, IM_COL32(0, 0, 0, dimAlpha));
+    const float dimRight = (PlayerStaysActive() && !m_fullscreenStage) ? m_dockLeft : w;
+    ImGui::GetWindowDrawList()->AddRectFilled({ 0.0f, 0.0f }, { dimRight, h - 50.0f * scale }, IM_COL32(0, 0, 0, dimAlpha));
 
     if (m_modal == ModalKind::XFilesImport)
     {
@@ -3850,9 +3963,8 @@ void PlayerUi::RenderActiveModal(
                 breadcrumb.c_str());
             dl->PopClipRect();
 
-            const float footBarH = 30.0f * scale;
             const ImVec2 lMin{ pos.x + padM, hMax.y + 10.0f * scale };
-            const ImVec2 lMax{ pMax.x - padM, pMax.y - padM - footBarH - 6.0f * scale };
+            const ImVec2 lMax{ pMax.x - padM, pMax.y - padM };
             dl->AddRectFilled(lMin, lMax, theme.lcdBg.ToImU32(0.92f), 6.0f * scale);
             dl->AddRect(lMin, lMax, theme.bevelHi.ToImU32(0.25f), 6.0f * scale, 0, 1.0f);
 
@@ -3958,10 +4070,6 @@ void PlayerUi::RenderActiveModal(
             }
             ImGui::EndChild();
 
-            // Subtle explorer footer tip line
-            const float tipY = lMax.y + 8.0f * scale;
-            const char* tip = "A: Open / Play    ·    X: Add File or Folder to Playlist    ·    B: Parent Folder / Close";
-            dl->AddText({ pos.x + padM + 4.0f * scale, tipY }, theme.textMuted.ToImU32(0.92f), tip);
         }
         ImGui::End();
     }
@@ -3987,8 +4095,10 @@ void PlayerUi::RenderActiveModal(
     {
         const std::vector<std::pair<std::string, std::string>> rows = {
             { "Theme", ActiveTheme().name },
-            { "Skin Filter", m_settings.skinNearestFilter ? "Nearest (Pixel)" : "Bilinear (Smooth)" },
-            { "Visualizer Mode", VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % 4u)) },
+            { "Winamp Skin Size", m_settings.skinScalePct <= 100u
+                ? std::string("1x")
+                : std::string(m_settings.skinScalePct >= 200u ? "2x" : "1.5x") + (m_settings.skinSmoothFilter ? " Smooth" : " Sharp") },
+            { "Visualizer Mode", std::string(VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % Core::kVisualizerCount))) + " >" },
             { "Open Equalizer Overlay", m_settings.eqEnabled ? "EQ ON >" : "BYPASS >" },
             { "Repeat Mode", Core::RepeatModeLabel(m_playlist.repeat) },
             { "Shuffle", m_playlist.shuffle ? "ON" : "OFF" },
@@ -4178,7 +4288,7 @@ void PlayerUi::UpdateAndRender(
         std::abs(pad.rightStickFilteredY) > 0.05f ||
         keys.up || keys.down || keys.left || keys.right ||
         keys.accept || keys.back || keys.playPause || keys.prevTrack || keys.nextTrack ||
-        keys.mute || keys.cycleTheme || keys.cycleVis || keys.selectVis >= 0 ||
+        keys.mute || keys.cycleTheme || keys.cycleVis || keys.openVisPicker || keys.selectVis >= 0 ||
         keys.toggleFullscreen || keys.toggleEqOverlay || keys.openBrowser || keys.openPrefs ||
         pointerMoved || diagCtx.pointerDown;
 
@@ -4207,6 +4317,23 @@ void PlayerUi::UpdateAndRender(
     else if (m_visOsdAlpha > 0.0f)
     {
         m_visOsdAlpha = std::max(0.0f, m_visOsdAlpha - deltaSeconds * 2.2f);
+    }
+
+    // Visualizer Auto-Cycle timer (when enabled, audio playing, and no modal open)
+    if (m_settings.visAutoCycleSec > 0 &&
+        m_modal == ModalKind::None &&
+        snap.state == Audio::PlaybackState::Playing &&
+        !(snap.hasVideo && m_preferVideoView))
+    {
+        m_visAutoCycleTimer += deltaSeconds;
+        if (m_visAutoCycleTimer >= static_cast<float>(m_settings.visAutoCycleSec))
+        {
+            m_visAutoCycleTimer = 0.0f;
+            const int targetCat = (m_settings.visFavoritesMask != 0)
+                ? static_cast<int>(VisualizerCategory::Favorites)
+                : static_cast<int>(VisualizerCategory::All);
+            PickRandomVisualizer(targetCat);
+        }
     }
 
     // Smooth Fullscreen cinema expansion + auto-hiding HUD
@@ -4246,12 +4373,22 @@ void PlayerUi::UpdateAndRender(
     const float dockGap = 10.0f * uiScale;
     const bool useWinampSkinDock = m_activeSkin.has_value() && m_activeSkinTextureId != 0 &&
         m_activeSkin->HasSheet(Core::SkinSheet::Main);
-    const float winampScale = 2.0f * uiScale;
-    const float winampDeckW = std::round(275.0f * winampScale);
+    const float winampScale = WinampScale(uiScale);
+    const float winampDeckW = 275.0f * winampScale;
     const float normalSplitX = useWinampSkinDock
         ? std::round(w - (winampDeckW + dockPad * 2.0f))
         : std::round(w * 0.645f);
-    const float splitX = normalSplitX + (w - normalSplitX) * m_fullscreenAnim;
+    m_dockSlide += ((RightFlyoutOpen() ? 1.0f : 0.0f) - m_dockSlide) * std::min(1.0f, deltaSeconds * 12.0f);
+    if (std::abs((RightFlyoutOpen() ? 1.0f : 0.0f) - m_dockSlide) < 0.002f)
+        m_dockSlide = RightFlyoutOpen() ? 1.0f : 0.0f;
+    float flyoutW = std::clamp(440.0f * uiScale, 340.0f, w * 0.42f);
+    if (m_modal == ModalKind::AudioTracks)
+        flyoutW = std::clamp(480.0f * uiScale, 360.0f, w * 0.45f);
+    else if (m_modal == ModalKind::SubtitleTracks)
+        flyoutW = std::clamp(500.0f * uiScale, 380.0f, w * 0.46f);
+    const float splitX = std::round(
+        normalSplitX + (w - normalSplitX) * m_fullscreenAnim - flyoutW * m_dockSlide * (1.0f - m_fullscreenAnim));
+    m_dockLeft = splitX;
     const float stageH = mainH + (h - mainH) * m_fullscreenAnim;
     const float dockW = w - normalSplitX;
 
@@ -4272,23 +4409,28 @@ void PlayerUi::UpdateAndRender(
         const float stageHudAlpha = m_fullscreenStage ? m_fullscreenHudAlpha : 1.0f;
         RenderVisualizerCanvas(draw, { 0.0f, 0.0f }, { splitX, stageH }, snap, video, stageHudAlpha, uiScale);
 
-        // Right column: Winamp Classic 2x Deck (or Native Compact Deck) + Playlist filling all remaining height!
+        // Right column: Winamp Classic Deck (or Native Compact Deck) + Playlist filling all remaining height!
         if (m_fullscreenAnim < 0.995f)
         {
             const Theme& theme = ActiveTheme();
             draw->AddRectFilled({ splitX, 0.0f }, { w, mainH }, theme.bgOuter.ToImU32(1.0f));
             draw->AddLine({ splitX, 0.0f }, { splitX, mainH }, theme.bevelHi.ToImU32(0.45f), 1.5f);
 
-            const float dockX0 = splitX + dockPad;
+            const float dockX0 = std::round(splitX + dockPad);
             const float dockX1 = splitX + dockW - dockPad;
 
+            // The pointer must not reach the player through an open window.
+            const bool dockInert = m_modal != ModalKind::None;
+            ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+            ImGui::BeginDisabled(dockInert);
             draw->PushClipRect({ splitX, 0.0f }, { w, mainH }, true);
             if (useWinampSkinDock)
             {
-                const float deckH = std::round(116.0f * winampScale);
-                RenderWinampClassicDeck(draw, { dockX0, dockPad }, winampScale, snap);
+                const float deckH = 116.0f * winampScale;
+                const float deckY = std::round(dockPad);
+                RenderWinampClassicDeck(draw, { dockX0, deckY }, winampScale, snap);
                 // Seamless classic Winamp stack (deck directly above playlist, filling all remaining height).
-                RenderPlaylistDock(draw, { dockX0, dockPad + deckH }, { dockX0 + winampDeckW, mainH - dockPad }, snap, uiScale);
+                RenderPlaylistDock(draw, { dockX0, deckY + deckH }, { dockX0 + winampDeckW, std::round(mainH - dockPad) }, snap, uiScale);
             }
             else
             {
@@ -4297,6 +4439,8 @@ void PlayerUi::UpdateAndRender(
                 RenderPlaylistDock(draw, { dockX0, dockPad + deckH + dockGap }, { dockX1, mainH - dockPad }, snap, uiScale);
             }
             draw->PopClipRect();
+            ImGui::EndDisabled();
+            ImGui::PopStyleVar();
         }
 
         // Fullscreen Cinema Playback OSD (auto-hides after inactivity, replaces plain bottom legend!)

@@ -112,6 +112,9 @@ void D3D12Renderer::Initialize(
         throw std::runtime_error("ImGui_ImplDX12_Init failed");
     }
     m_imguiBackendInitialized = true;
+    m_visuals.Open(m_device.Get(), m_queue.Get(),
+        { fontCpu.ptr + static_cast<SIZE_T>(m_srvIncrement) * 3u },
+        { fontGpu.ptr + static_cast<UINT64>(m_srvIncrement) * 3u });
 
     Logger::Info(
         "d3d12",
@@ -134,6 +137,7 @@ void D3D12Renderer::Shutdown()
     {
     }
 
+    m_visuals.Close();
     if (m_imguiBackendInitialized)
     {
         ImGui_ImplDX12_Shutdown();

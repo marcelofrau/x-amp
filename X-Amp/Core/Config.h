@@ -11,7 +11,7 @@ namespace XAmp::Core
 {
 inline constexpr std::size_t kEqBandCount = 10;
 inline constexpr std::size_t kThemeCount = 6;
-inline constexpr std::size_t kVisualizerCount = 4;
+inline constexpr std::size_t kVisualizerCount = 56;
 inline constexpr std::size_t kEqPresetCount = 10;
 inline constexpr std::size_t kMidiEngineCount = 6;
 
@@ -20,8 +20,11 @@ struct Settings
     // Visual & Layout
     std::size_t themeIdx = 0;
     std::string skinName; // Empty = native theme; otherwise .wsz filename or full path
-    bool skinNearestFilter = false; // false = Bilinear (default), true = Nearest (pixel-art)
-    std::uint8_t visMode = 0; // 0=Winamp FFT (default), 1=CRT Scope, 2=Waterfall, 3=AdTracker II
+    bool skinSmoothFilter = false;  // false = Sharp (near-nearest, default), true = plain bilinear
+    std::uint32_t skinScalePct = 150; // 100, 150 or 200, relative to Winamp's native pixels at 1080p
+    std::uint8_t visMode = 0; // 0..55 (4 X-Amp + 11 Pulsr + 41 X-Files)
+    std::uint64_t visFavoritesMask = 0; // Bitmask of favorite visualizers (bits 0..55)
+    std::uint32_t visAutoCycleSec = 0;  // 0=Off, otherwise auto-cycle interval in seconds
     bool showEq = true;
     bool showPl = true;
     bool showRemaining = false;

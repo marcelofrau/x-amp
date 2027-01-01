@@ -950,40 +950,122 @@ void DeriveChassisPalette(
     pal.btnFg = (Luminance(pal.btnBg) > 0.58f) ? SkinRgb{ 18, 22, 28 } : SkinRgb{ 236, 240, 248 };
     pal.btnActiveFg = (Luminance(pal.btnActiveBg) > 0.58f) ? SkinRgb{ 10, 14, 20 } : SkinRgb{ 255, 255, 255 };
 }
+
+std::vector<SkinSprite> ClassicSpriteRects()
+{
+    std::vector<SkinSprite> out;
+    auto add = [&](SkinSheet sheet, int x, int y, int w, int h) {
+        SkinSprite s;
+        s.sheet = sheet;
+        s.sx = x;
+        s.sy = y;
+        s.sw = w;
+        s.sh = h;
+        out.push_back(s);
+    };
+
+    add(SkinSheet::Main, 0, 0, 275, 116);
+    for (int y : { 0, 15 })
+        add(SkinSheet::Titlebar, 27, y, 275, 14);
+    for (int i = 0; i < 3; ++i)
+        add(SkinSheet::PlayPaus, i * 9, 0, 9, 9);
+    for (int i = 0; i < 12; ++i)
+        add(SkinSheet::Numbers, i * 9, 0, 9, 13);
+    for (int i = 0; i < 10; ++i)
+        add(SkinSheet::Text, i * 5, 6, 5, 6);
+    for (int y : { 0, 12 })
+    {
+        add(SkinSheet::MonoSter, 29, y, 27, 12);
+        add(SkinSheet::MonoSter, 0, y, 29, 12);
+    }
+    for (int i = 0; i < 28; ++i)
+    {
+        add(SkinSheet::Volume, 0, i * 15, 68, 13);
+        add(SkinSheet::Balance, 9, i * 15, 38, 13);
+    }
+    add(SkinSheet::Volume, 15, 422, 14, 11);
+    add(SkinSheet::Balance, 15, 422, 14, 11);
+    add(SkinSheet::ShufRep, 0, 61, 23, 12);
+    add(SkinSheet::ShufRep, 0, 73, 23, 12);
+    add(SkinSheet::ShufRep, 23, 73, 23, 12);
+    for (int y : { 0, 30 })
+    {
+        add(SkinSheet::ShufRep, 28, y, 47, 15);
+        add(SkinSheet::ShufRep, 0, y, 28, 15);
+    }
+    add(SkinSheet::PosBar, 0, 0, 248, 10);
+    add(SkinSheet::PosBar, 248, 0, 29, 10);
+    for (int y : { 0, 18 })
+    {
+        for (int x : { 0, 23, 46, 69 })
+            add(SkinSheet::CButtons, x, y, 23, 18);
+        add(SkinSheet::CButtons, 92, y, 22, 18);
+    }
+    for (int y : { 0, 16 })
+        add(SkinSheet::CButtons, 114, y, 22, 16);
+    for (int y : { 0, 21 })
+    {
+        add(SkinSheet::Pledit, 0, y, 25, 20);
+        add(SkinSheet::Pledit, 26, y, 100, 20);
+        add(SkinSheet::Pledit, 127, y, 25, 20);
+        add(SkinSheet::Pledit, 153, y, 25, 20);
+    }
+    add(SkinSheet::Pledit, 0, 42, 12, 29);
+    add(SkinSheet::Pledit, 31, 42, 20, 29);
+    add(SkinSheet::Pledit, 0, 72, 125, 38);
+    add(SkinSheet::Pledit, 126, 72, 150, 38);
+    add(SkinSheet::Pledit, 179, 0, 25, 38);
+    return out;
+}
+
+[[nodiscard]] bool IsMagentaKey(const std::uint8_t* px) noexcept
+{
+    return px[0] == 255 && px[1] == 0 && px[2] == 255;
+}
+
+// Skins with a shaped window paint the cut-away corners of main/titlebar in pure magenta. Make those
+// transparent, borrowing the nearest visible colour in the row so filtering leaves no fringe.
+void ClearMagentaKey(DecodedImage& img)
+{
+    for (std::uint32_t y = 0; y < img.height; ++y)
+    {
+        std::uint8_t* row = img.rgba.data() + static_cast<std::size_t>(y) * img.width * 4u;
+        for (std::uint32_t x = 0; x < img.width; ++x)
+        {
+            std::uint8_t* px = row + static_cast<std::size_t>(x) * 4u;
+            if (px[3] == 0 || !IsMagentaKey(px))
+                continue;
+            std::array<std::uint8_t, 3> fill{};
+            for (std::uint32_t d = 1; d < img.width; ++d)
+            {
+                const std::uint8_t* found = nullptr;
+                if (x + d < img.width && !IsMagentaKey(px + static_cast<std::size_t>(d) * 4u))
+                    found = px + static_cast<std::size_t>(d) * 4u;
+                else if (x >= d && *(px - static_cast<std::size_t>(d) * 4u + 3) != 0)
+                    found = px - static_cast<std::size_t>(d) * 4u;
+                if (found)
+                {
+                    fill = { found[0], found[1], found[2] };
+                    break;
+                }
+            }
+            px[0] = fill[0];
+            px[1] = fill[1];
+            px[2] = fill[2];
+            px[3] = 0;
+        }
+    }
+}
 } // namespace
 
-bool WinampSkin::SubRectUv(
-    SkinSheet sheet,
-    int sx,
-    int sy,
-    int sw,
-    int sh,
-    float& u0,
-    float& v0,
-    float& u1,
-    float& v1) const noexcept
+const SkinSprite* WinampSkin::FindSprite(SkinSheet sheet, int sx, int sy, int sw, int sh) const noexcept
 {
-    if (!IsValid() || !HasSheet(sheet) || sw <= 0 || sh <= 0)
-        return false;
-    const SkinSheetRect& r = Sheet(sheet);
-    const int rw = static_cast<int>(r.width);
-    const int rh = static_cast<int>(r.height);
-    if (rw <= 0 || rh <= 0)
-        return false;
-
-    const int cx0 = std::clamp(sx, 0, rw - 1);
-    const int cy0 = std::clamp(sy, 0, rh - 1);
-    const int cx1 = std::clamp(sx + sw, cx0 + 1, rw);
-    const int cy1 = std::clamp(sy + sh, cy0 + 1, rh);
-
-    const std::uint32_t sc = std::max(1u, atlasScale);
-    const float invW = 1.0f / static_cast<float>(atlasWidth);
-    const float invH = 1.0f / static_cast<float>(atlasHeight);
-    u0 = static_cast<float>(r.x + static_cast<std::uint32_t>(cx0) * sc) * invW;
-    v0 = static_cast<float>(r.y + static_cast<std::uint32_t>(cy0) * sc) * invH;
-    u1 = static_cast<float>(r.x + static_cast<std::uint32_t>(cx1) * sc) * invW;
-    v1 = static_cast<float>(r.y + static_cast<std::uint32_t>(cy1) * sc) * invH;
-    return true;
+    for (const SkinSprite& s : sprites)
+    {
+        if (s.sheet == sheet && s.sx == sx && s.sy == sy && s.sw == sw && s.sh == sh)
+            return &s;
+    }
+    return nullptr;
 }
 
 std::string FormatSkinDisplayName(std::string_view fileName)
@@ -1099,126 +1181,78 @@ bool LoadWinampSkinFromBytes(
 
     DeriveChassisPalette(images, present, outSkin.palette);
 
-    // Pack decoded sheets into a single RGBA8 texture atlas:
-    // atlasScale == 1 -> native 1x (true GPU bilinear filtering when rendered at 2x),
-    // atlasScale == 2 -> 2x nearest-neighbor upscale (crisp hard pixel-art).
-    const std::uint32_t kScale = std::clamp(atlasScale, 1u, 2u);
-    const std::uint32_t kPad = kScale * 2u;
-    std::uint32_t atlasW = 1024u * kScale;
-    for (std::size_t i = 0; i < kSheetCount; ++i)
+    for (const SkinSheet sheet : { SkinSheet::Main, SkinSheet::Titlebar })
     {
-        if (present[i])
-            atlasW = std::max(atlasW, images[i].width * kScale + kPad * 2u);
+        const auto idx = static_cast<std::size_t>(sheet);
+        if (present[idx])
+            ClearMagentaKey(images[idx]);
     }
 
-    std::uint32_t penX = kPad;
-    std::uint32_t penY = kPad;
-    std::uint32_t shelfH = 0;
+    for (std::size_t i = 0; i < kSheetCount; ++i)
+        outSkin.sheets[i] = { present[i], images[i].width, images[i].height };
 
-    // Sort indices by height descending for compact packing
-    std::array<std::size_t, kSheetCount> order{};
-    for (std::size_t i = 0; i < kSheetCount; ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        const std::uint32_t ha = present[a] ? images[a].height : 0u;
-        const std::uint32_t hb = present[b] ? images[b].height : 0u;
-        return ha > hb;
+    for (SkinSprite sprite : ClassicSpriteRects())
+    {
+        const auto idx = static_cast<std::size_t>(sprite.sheet);
+        if (!present[idx])
+            continue;
+        sprite.visibleW = std::min(sprite.sw, static_cast<int>(images[idx].width) - sprite.sx);
+        sprite.visibleH = std::min(sprite.sh, static_cast<int>(images[idx].height) - sprite.sy);
+        if (sprite.visibleW > 0 && sprite.visibleH > 0)
+            outSkin.sprites.push_back(sprite);
+    }
+    std::stable_sort(outSkin.sprites.begin(), outSkin.sprites.end(), [](const SkinSprite& a, const SkinSprite& b) {
+        return a.visibleH > b.visibleH;
     });
 
-    for (std::size_t idx : order)
+    // Shelf-pack every sprite with a one source pixel extruded border.
+    const int scale = static_cast<int>(std::clamp(atlasScale, 1u, 3u));
+    constexpr int kAtlasW = 1024;
+    std::vector<std::pair<int, int>> origins;
+    origins.reserve(outSkin.sprites.size());
+    int penX = 0;
+    int penY = 0;
+    int shelfH = 0;
+    for (const SkinSprite& s : outSkin.sprites)
     {
-        if (!present[idx])
-            continue;
-        const DecodedImage& img = images[idx];
-        const std::uint32_t sw = img.width * kScale;
-        const std::uint32_t sh = img.height * kScale;
-        if (penX + sw + kPad > atlasW)
+        const int cellW = (s.visibleW + 2) * scale;
+        const int cellH = (s.visibleH + 2) * scale;
+        if (penX + cellW > kAtlasW)
         {
-            penX = kPad;
-            penY += shelfH + kPad;
+            penX = 0;
+            penY += shelfH;
             shelfH = 0;
         }
-        SkinSheetRect& rect = outSkin.sheets[idx];
-        rect.present = true;
-        rect.x = penX;
-        rect.y = penY;
-        rect.width = img.width;
-        rect.height = img.height;
-
-        penX += sw + kPad;
-        shelfH = std::max(shelfH, sh);
+        origins.emplace_back(penX, penY);
+        penX += cellW;
+        shelfH = std::max(shelfH, cellH);
     }
 
-    const std::uint32_t atlasH = std::max(64u, penY + shelfH + kPad);
-    outSkin.atlasWidth = atlasW;
-    outSkin.atlasHeight = atlasH;
-    outSkin.atlasScale = kScale;
-    outSkin.atlasRgba.assign(static_cast<std::size_t>(atlasW) * atlasH * 4u, 0u);
+    const int atlasH = std::max(64, penY + shelfH);
+    outSkin.atlasWidth = static_cast<std::uint32_t>(kAtlasW);
+    outSkin.atlasHeight = static_cast<std::uint32_t>(atlasH);
+    outSkin.atlasRgba.assign(static_cast<std::size_t>(kAtlasW) * static_cast<std::size_t>(atlasH) * 4u, 0u);
 
-    auto putPixel = [&](std::uint32_t dx, std::uint32_t dy, const std::uint8_t* px) {
-        if (dx >= atlasW || dy >= atlasH)
-            return;
-        const std::size_t off = (static_cast<std::size_t>(dy) * atlasW + dx) * 4u;
-        outSkin.atlasRgba[off + 0] = px[0];
-        outSkin.atlasRgba[off + 1] = px[1];
-        outSkin.atlasRgba[off + 2] = px[2];
-        outSkin.atlasRgba[off + 3] = px[3];
-    };
-
-    const float invW = 1.0f / static_cast<float>(atlasW);
-    const float invH = 1.0f / static_cast<float>(atlasH);
-
-    for (std::size_t idx = 0; idx < kSheetCount; ++idx)
+    for (std::size_t i = 0; i < outSkin.sprites.size(); ++i)
     {
-        if (!present[idx])
-            continue;
-        const DecodedImage& img = images[idx];
-        SkinSheetRect& rect = outSkin.sheets[idx];
-        const std::uint32_t sw = img.width * kScale;
-        const std::uint32_t sh = img.height * kScale;
-
-        for (std::uint32_t y = 0; y < img.height; ++y)
+        SkinSprite& s = outSkin.sprites[i];
+        const auto [ox, oy] = origins[i];
+        const DecodedImage& img = images[static_cast<std::size_t>(s.sheet)];
+        for (int y = 0; y < (s.visibleH + 2) * scale; ++y)
         {
-            const std::uint8_t* srcRow = img.rgba.data() + static_cast<std::size_t>(y) * img.width * 4u;
-            for (std::uint32_t x = 0; x < img.width; ++x)
+            const int srcY = s.sy + std::clamp(y / scale - 1, 0, s.visibleH - 1);
+            for (int x = 0; x < (s.visibleW + 2) * scale; ++x)
             {
-                const std::uint8_t* px = srcRow + static_cast<std::size_t>(x) * 4u;
-                for (std::uint32_t sy = 0; sy < kScale; ++sy)
-                {
-                    for (std::uint32_t sx = 0; sx < kScale; ++sx)
-                        putPixel(rect.x + x * kScale + sx, rect.y + y * kScale + sy, px);
-                }
-            }
-            // 1px left/right clamp border
-            if (rect.x > 0)
-            {
-                for (std::uint32_t sy = 0; sy < kScale; ++sy)
-                    putPixel(rect.x - 1u, rect.y + y * kScale + sy, srcRow);
-            }
-            if (rect.x + sw < atlasW)
-            {
-                const std::uint8_t* lastPx = srcRow + static_cast<std::size_t>(img.width - 1u) * 4u;
-                for (std::uint32_t sy = 0; sy < kScale; ++sy)
-                    putPixel(rect.x + sw, rect.y + y * kScale + sy, lastPx);
+                const int srcX = s.sx + std::clamp(x / scale - 1, 0, s.visibleW - 1);
+                const std::size_t src = (static_cast<std::size_t>(srcY) * img.width + static_cast<std::size_t>(srcX)) * 4u;
+                const std::size_t dst = (static_cast<std::size_t>(oy + y) * kAtlasW + static_cast<std::size_t>(ox + x)) * 4u;
+                std::memcpy(outSkin.atlasRgba.data() + dst, img.rgba.data() + src, 4u);
             }
         }
-        // 1px top/bottom clamp border
-        if (rect.y > 0)
-        {
-            const std::size_t srcOff = (static_cast<std::size_t>(rect.y) * atlasW + rect.x) * 4u;
-            const std::size_t dstOff = (static_cast<std::size_t>(rect.y - 1u) * atlasW + rect.x) * 4u;
-            std::memcpy(outSkin.atlasRgba.data() + dstOff, outSkin.atlasRgba.data() + srcOff, static_cast<std::size_t>(sw) * 4u);
-        }
-        if (rect.y + sh < atlasH)
-        {
-            const std::size_t srcOff = (static_cast<std::size_t>(rect.y + sh - 1u) * atlasW + rect.x) * 4u;
-            const std::size_t dstOff = (static_cast<std::size_t>(rect.y + sh) * atlasW + rect.x) * 4u;
-            std::memcpy(outSkin.atlasRgba.data() + dstOff, outSkin.atlasRgba.data() + srcOff, static_cast<std::size_t>(sw) * 4u);
-        }
-
-        rect.u0 = static_cast<float>(rect.x) * invW;
-        rect.v0 = static_cast<float>(rect.y) * invH;
-        rect.u1 = static_cast<float>(rect.x + sw) * invW;
-        rect.v1 = static_cast<float>(rect.y + sh) * invH;
+        s.u0 = static_cast<float>(ox + scale) / static_cast<float>(kAtlasW);
+        s.v0 = static_cast<float>(oy + scale) / static_cast<float>(atlasH);
+        s.u1 = static_cast<float>(ox + (s.visibleW + 1) * scale) / static_cast<float>(kAtlasW);
+        s.v1 = static_cast<float>(oy + (s.visibleH + 1) * scale) / static_cast<float>(atlasH);
     }
 
     return true;

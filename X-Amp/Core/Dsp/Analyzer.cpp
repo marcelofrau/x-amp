@@ -115,6 +115,23 @@ void Analyzer::PushSamples(const float* left, const float* right, std::size_t co
         pos = (pos + 1) & (kAnalyzerRingSize - 1);
     }
     m_writePos.store(pos, std::memory_order_release);
+    m_written.fetch_add(count, std::memory_order_release);
+}
+
+std::size_t Analyzer::ReadSince(std::uint64_t& cursor, std::span<float> left, std::span<float> right) const noexcept
+{
+    const std::uint64_t written = m_written.load(std::memory_order_acquire);
+    // Half the ring is left alone: the audio thread may be writing over the oldest part.
+    const std::uint64_t most = std::min({ left.size(), right.size(), kAnalyzerRingSize / 2 });
+    const std::uint64_t count = std::min(cursor > written ? 0 : written - cursor, most);
+    for (std::uint64_t i = 0; i < count; ++i)
+    {
+        const auto at = static_cast<std::size_t>((written - count + i) & (kAnalyzerRingSize - 1));
+        left[static_cast<std::size_t>(i)] = m_ringL[at];
+        right[static_cast<std::size_t>(i)] = m_ringR[at];
+    }
+    cursor = written;
+    return static_cast<std::size_t>(count);
 }
 
 void Analyzer::Clear() noexcept
@@ -201,8 +218,9 @@ void Analyzer::Update(
 
     const float rmsL = std::sqrt(sumL2 / static_cast<float>(kFftSize));
     const float rmsR = std::sqrt(sumR2 / static_cast<float>(kFftSize));
-    const float calL = std::min(1.0f, std::max(maxL, rmsL * 1.65f) * meterGain);
-    const float calR = std::min(1.0f, std::max(maxR, rmsR * 1.65f) * meterGain);
+    // By loudness, a sine's being its peak: the peaks of a modern record are always near the top.
+    const float calL = std::min(1.0f, rmsL * 1.4142f * meterGain);
+    const float calR = std::min(1.0f, rmsR * 1.4142f * meterGain);
 
     const float targetDbL = calL > 1e-5f ? std::clamp(20.0f * std::log10(calL), -48.0f, 0.0f) : -48.0f;
     const float targetDbR = calR > 1e-5f ? std::clamp(20.0f * std::log10(calR), -48.0f, 0.0f) : -48.0f;
@@ -291,7 +309,7 @@ void Analyzer::Update(
         const float mag = peakBinMag * 0.55f + std::sqrt(sumSq) * 0.45f;
         const float tiltDb = t0 * 10.5f;
         const float db = mag > 1e-6f ? (20.0f * std::log10(mag) + 46.0f + tiltDb) : 0.0f;
-        const float target = std::clamp(db / 40.0f, 0.0f, 1.0f);
+        const float target = std::clamp(db / 46.0f, 0.0f, 1.0f);
 
         bars[b] += (target - bars[b]) * (target > bars[b] ? barAtk : barRel);
 

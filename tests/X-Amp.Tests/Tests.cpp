@@ -69,7 +69,11 @@ void TestConfigRoundTripAndReset()
     using namespace XAmp::Core;
     Settings s;
     s.themeIdx = 3;
-    s.visMode = 2;
+    s.visMode = 50;
+    s.visFavoritesMask = (std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 50);
+    s.visAutoCycleSec = 30;
+    s.skinSmoothFilter = true;
+    s.skinScalePct = 200;
     s.volume = 64;
     s.balance = -25;
     s.eqEnabled = false;
@@ -86,9 +90,15 @@ void TestConfigRoundTripAndReset()
     Settings parsed = ParseSettings(ini, &malformed);
 
     Check(!malformed, "config round-trip clean");
+    Check(ParseSettings("skin_scale_pct=100\n").skinScalePct == 100 &&
+          ParseSettings("skin_scale_pct=150\n").skinScalePct == 150, "config keeps 1x and 1.5x skin sizes");
     Check(
         parsed.themeIdx == 3 &&
-        parsed.visMode == 2 &&
+        parsed.visMode == 50 &&
+        parsed.visFavoritesMask == ((std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 50)) &&
+        parsed.visAutoCycleSec == 30 &&
+        parsed.skinSmoothFilter &&
+        parsed.skinScalePct == 200 &&
         parsed.volume == 64 &&
         parsed.balance == -25 &&
         !parsed.eqEnabled &&
@@ -99,6 +109,13 @@ void TestConfigRoundTripAndReset()
         parsed.unknownKeys.size() == 1 &&
         parsed.unknownKeys[0].first == "future_flag",
         "config fields and unknown keys preserved");
+
+    const auto older = ParseSettings("vis_mode=60\nvis_favorites=" +
+        std::to_string((std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 12) | (std::uint64_t{ 1 } << 38)) + "\n");
+    Check(older.visMode == 55 && older.visFavoritesMask == ((std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 33)),
+        "config moves visualizers saved under the first list");
+    Check(ParseSettings("vis_mode=2\n").visMode == 2 && ParseSettings("vis_mode=15\n").visMode == 4,
+        "config keeps the first visualizers and replaces the removed ones");
 
     // Legacy alias + clamping
     const auto legacy = ParseSettings("nerd_font_notice_seen=1\r\nvolume=999\r\nbalance=-500\r\n");
@@ -428,6 +445,7 @@ void TestWinampSkins()
     Check(wszFiles.size() >= 30, "all 30 bundled WACUP .wsz skins present");
 
     std::size_t loadedCount = 0;
+    std::size_t magentaSprites = 0;
     for (const auto& fullPath : wszFiles)
     {
         const std::string fileName = fullPath.filename().string();
@@ -445,13 +463,39 @@ void TestWinampSkins()
         }
         WinampSkin skin;
         std::string err;
-        const bool ok = !bytes.empty() && LoadWinampSkinFromBytes(bytes, FormatSkinDisplayName(fileName), skin, &err);
+        const bool ok = !bytes.empty() && LoadWinampSkinFromBytes(bytes, FormatSkinDisplayName(fileName), skin, &err, 3);
+        if (ok)
+        {
+            // Everything linear filtering can reach: the sprite plus one atlas texel on each side.
+            for (const auto& s : skin.sprites)
+            {
+                const int x0 = static_cast<int>(std::lround(s.u0 * static_cast<float>(skin.atlasWidth))) - 1;
+                const int y0 = static_cast<int>(std::lround(s.v0 * static_cast<float>(skin.atlasHeight))) - 1;
+                bool magenta = false;
+                for (int y = y0; y < y0 + s.visibleH * 3 + 2; ++y)
+                {
+                    for (int x = x0; x < x0 + s.visibleW * 3 + 2; ++x)
+                    {
+                        const std::uint8_t* px = skin.atlasRgba.data() +
+                            (static_cast<std::size_t>(y) * skin.atlasWidth + static_cast<std::size_t>(x)) * 4u;
+                        magenta |= px[0] == 255 && px[1] == 0 && px[2] == 255;
+                    }
+                }
+                if (magenta)
+                {
+                    ++magentaSprites;
+                    std::cerr << "  Magenta in " << fileName << " sheet " << static_cast<int>(s.sheet)
+                              << " at " << s.sx << "," << s.sy << "\n";
+                }
+            }
+        }
         if (ok && skin.IsValid() && skin.HasSheet(SkinSheet::Main))
             ++loadedCount;
         else
             std::cerr << "  Skin failed: " << fileName << " (" << err << ")\n";
     }
     Check(loadedCount == wszFiles.size(), "every bundled WACUP .wsz skin decodes cleanly into a valid atlas");
+    Check(magentaSprites == 0, "no magenta guide pixels reachable from any skin sprite");
 #endif
 }
 }

@@ -9,6 +9,7 @@
 #include "Platform/ProbeServer.h"
 #include "Platform/Win32FileSystem.h"
 #include "UI/PlayerUi.h"
+#include "UI/Visualizers.h"
 
 #include <imgui.h>
 
@@ -32,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -135,11 +137,7 @@ public:
 
         window.VisibilityChanged([this](auto&&, const UI::VisibilityChangedEventArgs& args) {
             m_visible = args.Visible();
-            if (m_visible)
-            {
-                AcquireDisplayKeepAwake();
-            }
-            else
+            if (!m_visible)
             {
                 m_gamepad.ClearHeld();
                 m_heldKeys.clear();
@@ -172,7 +170,7 @@ public:
         UI::SystemNavigationManager::GetForCurrentView().BackRequested(
             [this](auto&&, const UI::BackRequestedEventArgs& args) {
                 args.Handled(true);
-                m_pendingKeys.back = true;
+                m_backRequestAge = 0.0f;
             });
 
         window.KeyDown([this](auto&&, const UI::KeyEventArgs& args) {
@@ -244,8 +242,8 @@ public:
             ImGuiIO& io = ImGui::GetIO();
             io.IniFilename = nullptr;
             io.LogFilename = nullptr;
-            io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
-            io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+            // ImGui navigation stays off: PlayerUi routes pad and keyboard itself, and with both active
+            // a single A press also clicked the focused widget (e.g. toggling a playlist row twice).
 
             LoadFontDataFromPackage();
 
@@ -269,6 +267,9 @@ public:
             ApplyActiveTheme();
 
             m_renderer.Initialize(m_window, width, height);
+            XAmp::UI::SetVisualPainter(
+                [this](std::string_view id, int w, int h, const XAmp::Core::Dsp::Analyzer& sound, float dt)
+                { return m_renderer.ShowVisual(id, w, h, sound, dt); });
             ApplyActiveTheme();
             (void)m_playerUi.ConsumeSkinAtlasDirty();
             SyncActiveSkinAtlas();
@@ -280,7 +281,6 @@ public:
             stage = "initialize probe";
             m_startTime = std::chrono::steady_clock::now();
             m_lastPerfHeartbeat = m_startTime;
-            AcquireDisplayKeepAwake();
             LogSystemResources();
             StartProbeServer();
 
@@ -405,6 +405,7 @@ private:
         case System::VirtualKey::M:     if (firstPress) m_pendingKeys.mute = true; break;
         case System::VirtualKey::T:     if (firstPress) m_pendingKeys.cycleTheme = true; break;
         case System::VirtualKey::V:     if (firstPress) m_pendingKeys.cycleVis = true; break;
+        case System::VirtualKey::G:     if (firstPress) m_pendingKeys.openVisPicker = true; break;
         case System::VirtualKey::Number1: if (firstPress) m_pendingKeys.selectVis = 0; break;
         case System::VirtualKey::Number2: if (firstPress) m_pendingKeys.selectVis = 1; break;
         case System::VirtualKey::Number3: if (firstPress) m_pendingKeys.selectVis = 2; break;
@@ -1010,6 +1011,15 @@ private:
                 m_playerUi.EnqueueProbeCommand(std::move(cmd));
                 return { true, 200, "queued message" };
             }
+            if (route == "/key")
+            {
+                const int vk = std::atoi(XAmp::Core::QueryParam(query, "vk").c_str());
+                if (vk <= 0 || vk > 255)
+                    return { false, 400, "missing or invalid vk parameter" };
+                std::lock_guard lock(m_probeKeyMutex);
+                m_probeKeys.push_back(vk);
+                return { true, 200, "queued key" };
+            }
             return { false, 400, "unknown control route" };
         };
         m_probeServer.Start(std::move(cfg));
@@ -1032,8 +1042,29 @@ private:
         XAmp::Core::RenderFrameSample perfSample{};
         perfSample.frameTotalMs = rawDeltaMs > 0.0 ? std::min(rawDeltaMs, 1000.0) : (deltaSec * 1000.0);
 
+        UpdateDisplayKeepAwake(deltaSec);
+
         const XAmp::Core::GamepadFrameState pad = m_gamepad.Poll(deltaSec);
         Platform::GamepadInput::SubmitToImGui(pad);
+
+        // On Xbox the B button also raises BackRequested, often on another frame. Wait briefly and honour
+        // it only if B was not involved (media remote, mouse back button).
+        if (XAmp::Core::HasButton(pad.held, XAmp::Core::GamepadButton::B) ||
+            XAmp::Core::HasButton(pad.pressed, XAmp::Core::GamepadButton::B))
+            m_sincePadB = 0.0f;
+        else
+            m_sincePadB += deltaSec;
+        if (m_backRequestAge >= 0.0f)
+        {
+            m_backRequestAge += deltaSec;
+            if (m_sincePadB < 0.4f)
+                m_backRequestAge = -1.0f;
+            else if (m_backRequestAge > 0.15f)
+            {
+                m_pendingKeys.back = true;
+                m_backRequestAge = -1.0f;
+            }
+        }
 
         ImGuiIO& io = ImGui::GetIO();
         if (m_pointerActive)
@@ -1116,6 +1147,14 @@ private:
         diagCtx.resumeCount = m_resumeCount;
         diagCtx.hotplugCount = m_gamepad.HotplugEventCount();
 
+        {
+            std::lock_guard lock(m_probeKeyMutex);
+            if (!m_probeKeys.empty())
+            {
+                HandleKeyPress(static_cast<System::VirtualKey>(m_probeKeys.front()), true);
+                m_probeKeys.pop_front();
+            }
+        }
         const auto keys = std::exchange(m_pendingKeys, XAmp::UI::KeyActions{});
         const auto tUi0 = std::chrono::steady_clock::now();
         m_playerUi.UpdateAndRender(
@@ -1141,6 +1180,26 @@ private:
         XAmp::Core::PerfMetrics::Global().RecordRenderFrame(perfSample);
         MaybeLogVideoPerfHeartbeat(now);
         return endHr;
+    }
+
+    // Holds the screen on only while something plays; otherwise the console may dim and go to sleep.
+    void UpdateDisplayKeepAwake(float deltaSec)
+    {
+        constexpr float kCheckSec = 1.0f;
+        constexpr float kGraceSec = 10.0f; // So that a change of track does not let the screen go
+        m_keepAwakeCheckSec += deltaSec;
+        if (m_keepAwakeCheckSec < kCheckSec)
+            return;
+        const float passed = std::exchange(m_keepAwakeCheckSec, 0.0f);
+        if (m_visible && m_audio.Snapshot().state == Audio::PlaybackState::Playing)
+        {
+            m_notPlayingSec = 0.0f;
+            AcquireDisplayKeepAwake();
+        }
+        else if (m_displayKeepAwakeActive && (m_notPlayingSec += passed) >= kGraceSec)
+        {
+            ReleaseDisplayKeepAwake();
+        }
     }
 
     void AcquireDisplayKeepAwake()
@@ -1216,7 +1275,6 @@ private:
         m_heldKeys.clear();
         m_lastFrame = std::chrono::steady_clock::now();
         m_pendingResize = true;
-        AcquireDisplayKeepAwake();
         m_playerUi.OnResume();
         Platform::Logger::Info("app", "resuming (count=" + std::to_string(m_resumeCount) + ")");
     }
@@ -1226,6 +1284,8 @@ private:
     Display::DisplayInformation::DpiChanged_revoker m_dpiChanged;
     winrt::Windows::System::Display::DisplayRequest m_displayRequest{ nullptr };
     bool m_displayKeepAwakeActive = false;
+    float m_keepAwakeCheckSec = 0.0f;
+    float m_notPlayingSec = 0.0f;
     Platform::D3D12Renderer m_renderer;
     Platform::GamepadInput m_gamepad;
     Platform::ProbeServer m_probeServer;
@@ -1235,6 +1295,10 @@ private:
     std::uint64_t m_lastVideoSeq = 0;
     XAmp::UI::PlayerUi m_playerUi{ m_audio };
     XAmp::UI::KeyActions m_pendingKeys{};
+    float m_backRequestAge = -1.0f; // Seconds since an unresolved BackRequested, negative when none
+    float m_sincePadB = 1.0f;
+    std::mutex m_probeKeyMutex;
+    std::deque<int> m_probeKeys; // Virtual keys queued by the probe, one per frame
     std::vector<unsigned char> m_fontBytes;
     std::vector<unsigned char> m_boldFontBytes;
     std::set<int> m_heldKeys;

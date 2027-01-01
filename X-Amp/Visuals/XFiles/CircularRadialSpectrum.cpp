@@ -1,0 +1,187 @@
+// Made from CircularRadialSpectrumVisualizer.cs in X-Files by scripts/port-xfiles-visualizers.py.
+// Change the script or the original, not this file.
+#include "PostProcessPipeline.h"
+#include "Registry.h"
+
+namespace XAmp::Visuals
+{
+namespace
+{
+class CircularRadialSpectrumVisualizer final : public IAudioVisualizer
+{
+public:
+static constexpr float AudioSmooth = 0.25f;
+
+static Color HslToRgb(float h, float s, float l)
+{
+            h -= (float)Math::Floor(h); float hue = h * 360.0f;
+            float c = (1.0f - Math::Abs(2.0f * l - 1.0f)) * s;
+            float x = c * (1.0f - Math::Abs(Mod((hue / 60.0f), 2.0f) - 1.0f));
+            float m = l - c / 2.0f;
+            float r, g, b;
+            if (hue < 60) { r = c; g = x; b = 0; }
+            else if (hue < 120) { r = x; g = c; b = 0; }
+            else if (hue < 180) { r = 0; g = c; b = x; }
+            else if (hue < 240) { r = 0; g = x; b = c; }
+            else if (hue < 300) { r = x; g = 0; b = c; }
+            else { r = c; g = 0; b = x; }
+            return Color::FromArgb(255, (byte)((r + m) * 255), (byte)((g + m) * 255), (byte)((b + m) * 255));
+        }
+
+void Initialize(CanvasDevice device) override
+{ _device = device; }
+
+void Update(AudioData data, TimeSpan elapsed) override
+{
+            _time = data.Time;
+
+            float bass = 0, avg = 0;
+            for (int i = 0; i < 6; i++) bass += data.BandLevels[i]; bass /= 6.0f;
+            for (int i = 0; i < AudioData::BandCount; i++) avg += data.BandLevels[i]; avg /= AudioData::BandCount;
+
+            _smoothBass += (bass - _smoothBass) * AudioSmooth;
+            _smoothBeat += (data.Beat - _smoothBeat) * 0.4f;
+            _smoothAvg += (avg - _smoothAvg) * AudioSmooth;
+
+            _rotationAngle += (0.05f + _smoothAvg * 0.1f) * (float)elapsed.TotalSeconds;
+
+            for (int i = 0; i < AudioData::BandCount; i++)
+                _smoothBands[i] += (data.BandLevels[i] - _smoothBands[i]) * AudioSmooth;
+        }
+
+void Draw(CanvasDrawingSession ds) override
+{
+            if (_device == nullptr || _width == 0 || _height == 0) return;
+            ds.Clear(Color::FromArgb(255, 2, 2, 6));
+
+            float cx = _width * 0.5f, cy = _height * 0.5f;
+            float minDim = Math::Min(_width, _height);
+
+            DrawOuterRing(ds, cx, cy, minDim);
+            DrawRadialBars(ds, cx, cy, minDim);
+            DrawInnerRing(ds, cx, cy, minDim);
+            DrawCenterEnergy(ds, cx, cy, minDim);
+            DrawHUDLines(ds, cx, cy, minDim);
+        }
+
+void Resize(float width, float height) override
+{ _width = width; _height = height; }
+
+void Dispose() override
+{ _device = nullptr; }
+
+void DrawOuterRing(CanvasDrawingSession ds, float cx, float cy, float minDim)
+{
+            float ringR = minDim * 0.42f;
+            auto strokeStyle = AudioVisualizerBase::RoundCapStroke;
+            Color ringColor = Color::FromArgb(40, 100, 200, 255);
+            ds.DrawEllipse(cx, cy, ringR, ringR, ringColor, 1.0f, strokeStyle);
+
+            float ringR2 = minDim * 0.43f;
+            Color ringColor2 = Color::FromArgb(20, 100, 200, 255);
+            ds.DrawEllipse(cx, cy, ringR2, ringR2, ringColor2, 0.5f, strokeStyle);
+        }
+
+void DrawRadialBars(CanvasDrawingSession ds, float cx, float cy, float minDim)
+{
+            float innerR = minDim * 0.15f;
+            float maxBarLen = minDim * 0.28f;
+            int barCount = AudioData::BandCount;
+            auto strokeStyle = AudioVisualizerBase::RoundCapStroke;
+
+            for (int i = 0; i < barCount; i++)
+            {
+                float angle = _rotationAngle + (float)i / barCount * 2.0f * (float)Math::PI;
+                float level = _smoothBands[i];
+                float barLen = level * maxBarLen;
+                if (barLen < 1.0f) barLen = 1.0f;
+
+                float cosA = (float)Math::Cos(angle);
+                float sinA = (float)Math::Sin(angle);
+                float x1 = cx + cosA * innerR;
+                float y1 = cy + sinA * innerR;
+                float x2 = cx + cosA * (innerR + barLen);
+                float y2 = cy + sinA * (innerR + barLen);
+
+                float hue = (float)i / barCount;
+                Color barColor = HslToRgb(hue, 0.85f, 0.45f + level * 0.3f);
+                float barThickness = 2.5f + level * 3.0f;
+
+                Color glowColor = Color::FromArgb(40, barColor.R, barColor.G, barColor.B);
+                ds.DrawLine(x1, y1, x2, y2, glowColor, barThickness * 3.0f, strokeStyle);
+                ds.DrawLine(x1, y1, x2, y2, barColor, barThickness, strokeStyle);
+
+                if (level > 0.6f)
+                {
+                    float tipR = innerR + barLen;
+                    float tipGlow = 2.0f + level * 3.0f;
+                    ds.FillCircle(x2, y2, tipGlow,
+                        Color::FromArgb((byte)Math::Min(255, (int)(100 * level)), barColor.R, barColor.G, barColor.B));
+                }
+            }
+        }
+
+void DrawInnerRing(CanvasDrawingSession ds, float cx, float cy, float minDim)
+{
+            float ringR = minDim * 0.14f;
+            Color ringColor = Color::FromArgb(60, 100, 200, 255);
+            ds.DrawEllipse(cx, cy, ringR, ringR, ringColor, 1.5f);
+        }
+
+void DrawCenterEnergy(CanvasDrawingSession ds, float cx, float cy, float minDim)
+{
+            float energyR = minDim * 0.08f * (0.6f + _smoothBeat * 0.8f);
+            float hue = Mod((_time * 0.1f), 1.0f);
+            Color c = HslToRgb(hue, 0.9f, 0.6f + _smoothBeat * 0.3f);
+
+            ds.FillEllipse(cx, cy, energyR * 2.5f, energyR * 2.5f,
+                Color::FromArgb(15, c.R, c.G, c.B));
+            ds.FillEllipse(cx, cy, energyR * 1.5f, energyR * 1.5f,
+                Color::FromArgb(35, c.R, c.G, c.B));
+            ds.FillEllipse(cx, cy, energyR, energyR, c);
+            ds.FillEllipse(cx, cy, energyR * 0.3f, energyR * 0.3f, Colors::White);
+        }
+
+void DrawHUDLines(CanvasDrawingSession ds, float cx, float cy, float minDim)
+{
+            float lineR = minDim * 0.44f;
+            auto strokeStyle = AudioVisualizerBase::RoundCapStroke;
+            Color lineColor = Color::FromArgb(30, 100, 200, 255);
+
+            for (int i = 0; i < 4; i++)
+            {
+                float angle = _rotationAngle * 0.3f + (float)i / 4 * 2.0f * (float)Math::PI;
+                float x1 = cx + (float)Math::Cos(angle) * lineR;
+                float y1 = cy + (float)Math::Sin(angle) * lineR;
+                float x2 = cx + (float)Math::Cos(angle) * (lineR + minDim * 0.03f);
+                float y2 = cy + (float)Math::Sin(angle) * (lineR + minDim * 0.03f);
+                ds.DrawLine(x1, y1, x2, y2, lineColor, 1.0f, strokeStyle);
+            }
+
+            for (int i = 0; i < 8; i++)
+            {
+                float angle = (float)i / 8 * 2.0f * (float)Math::PI;
+                float dotR = minDim * 0.45f;
+                float dx = cx + (float)Math::Cos(angle) * dotR;
+                float dy = cy + (float)Math::Sin(angle) * dotR;
+                ds.FillCircle(dx, dy, 1.5f, lineColor);
+            }
+        }
+
+void ConfigurePipeline(PostProcessPipeline& pipeline) override
+{
+        }
+
+CanvasDevice _device{};
+float _width{}, _height{}, _time{};
+Arr<float> _smoothBands = Arr<float>(AudioData::BandCount);
+float _smoothBass{}, _smoothBeat{}, _smoothAvg{};
+float _rotationAngle{};
+};
+}
+
+std::unique_ptr<IAudioVisualizer> MakeCircularRadialSpectrum()
+{
+    return std::make_unique<CircularRadialSpectrumVisualizer>();
+}
+}

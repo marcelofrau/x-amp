@@ -35,13 +35,24 @@ enum class SkinSheet : std::size_t
     Count
 };
 
-struct SkinSheetRect
+struct SkinSheetInfo
 {
     bool present = false;
-    std::uint32_t x = 0;
-    std::uint32_t y = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
+};
+
+// One cut-out of a skin sheet, isolated in the atlas with its own extruded border so that
+// linear filtering can never pick up neighbouring pixels (usually magenta guide lines).
+struct SkinSprite
+{
+    SkinSheet sheet = SkinSheet::Main;
+    int sx = 0;
+    int sy = 0;
+    int sw = 0;
+    int sh = 0;
+    int visibleW = 0; // Smaller than sw/sh when the skin's sheet is cropped
+    int visibleH = 0;
     float u0 = 0.0f;
     float v0 = 0.0f;
     float u1 = 0.0f;
@@ -84,11 +95,11 @@ struct WinampSkin
     std::string name;
     std::string sourcePath;
     SkinPalette palette{};
-    std::array<SkinSheetRect, static_cast<std::size_t>(SkinSheet::Count)> sheets{};
+    std::array<SkinSheetInfo, static_cast<std::size_t>(SkinSheet::Count)> sheets{};
     bool numbersExtended = false; // true if nums_ex.bmp (12 cells incl. minus), false if numbers.bmp (11 cells)
     std::uint32_t atlasWidth = 0;
     std::uint32_t atlasHeight = 0;
-    std::uint32_t atlasScale = 1; // 2x nearest-neighbor upscale for crisp pixel-art under ImGui linear sampler
+    std::vector<SkinSprite> sprites;
     std::vector<std::uint8_t> atlasRgba;
 
     [[nodiscard]] bool IsValid() const noexcept
@@ -103,25 +114,18 @@ struct WinampSkin
         return idx < sheets.size() && sheets[idx].present;
     }
 
-    [[nodiscard]] const SkinSheetRect& Sheet(SkinSheet sheet) const noexcept
+    [[nodiscard]] const SkinSheetInfo& Sheet(SkinSheet sheet) const noexcept
     {
         return sheets[static_cast<std::size_t>(sheet)];
     }
 
-    [[nodiscard]] bool SubRectUv(
-        SkinSheet sheet,
-        int sx,
-        int sy,
-        int sw,
-        int sh,
-        float& u0,
-        float& v0,
-        float& u1,
-        float& v1) const noexcept;
+    [[nodiscard]] const SkinSprite* FindSprite(SkinSheet sheet, int sx, int sy, int sw, int sh) const noexcept;
 };
 
 [[nodiscard]] std::string FormatSkinDisplayName(std::string_view fileName);
 
+// atlasScale: nearest-neighbour pre-upscale (1..3). Under the linear sampler, 1 is plain bilinear and
+// 2-3 only blend at source pixel boundaries.
 [[nodiscard]] bool LoadWinampSkinFromBytes(
     std::span<const std::uint8_t> wszBytes,
     std::string_view displayName,

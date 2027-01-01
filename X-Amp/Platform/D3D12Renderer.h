@@ -1,5 +1,7 @@
 #pragma once
 
+#include "VisualHost.h"
+
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
@@ -54,6 +56,12 @@ public:
         std::uint32_t height);
     void ClearSkinAtlas();
     [[nodiscard]] std::uintptr_t SkinAtlasTextureId() const noexcept { return m_skinTextureId; }
+
+    // Draws the GPU visual with this id and gives its texture (SRV slot 3), or 0 if there is none.
+    [[nodiscard]] std::uintptr_t ShowVisual(std::string_view id, int width, int height, const Core::Dsp::Analyzer& sound, float deltaSeconds)
+    {
+        return m_visuals.Show(id, width, height, sound, deltaSeconds, [this] { WaitForGpu(); });
+    }
 
     struct RenderTimings
     {
@@ -116,6 +124,7 @@ private:
     D3D12_RESOURCE_STATES m_skinTexState = D3D12_RESOURCE_STATE_COMMON;
     bool m_hasPendingSkinCopy = false;
     std::uintptr_t m_skinTextureId = 0;
+    VisualHost m_visuals;
     std::array<FrameResources, kFrameCount> m_frames{};
     HANDLE m_fenceEvent = nullptr;
     std::uint64_t m_nextFenceValue = 1;

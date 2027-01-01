@@ -28,10 +28,15 @@ bool DrawSkinRect(
 {
     if (texId == 0 || !skin.HasSheet(sheet))
         return false;
-    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
-    if (!skin.SubRectUv(sheet, sx, sy, sw, sh, u0, v0, u1, v1))
+    const Core::SkinSprite* sprite = skin.FindSprite(sheet, sx, sy, sw, sh);
+    if (!sprite)
         return false;
-    draw->AddImage(reinterpret_cast<ImTextureID>(texId), dstMin, dstMax, { u0, v0 }, { u1, v1 }, tint);
+    const ImVec2 visibleMax{
+        dstMin.x + (dstMax.x - dstMin.x) * static_cast<float>(sprite->visibleW) / static_cast<float>(sw),
+        dstMin.y + (dstMax.y - dstMin.y) * static_cast<float>(sprite->visibleH) / static_cast<float>(sh) };
+    draw->AddImage(
+        reinterpret_cast<ImTextureID>(texId), dstMin, visibleMax,
+        { sprite->u0, sprite->v0 }, { sprite->u1, sprite->v1 }, tint);
     return true;
 }
 } // namespace
@@ -48,13 +53,17 @@ void PlayerUi::RenderWinampClassicDeck(
     const Core::WinampSkin& skin = *m_activeSkin;
     const std::uintptr_t tex = m_activeSkinTextureId;
     const Theme& theme = ActiveTheme();
-    const bool activeChrome = (m_modal == ModalKind::None);
+    const bool activeChrome = PlayerStaysActive();
 
     auto pt = [&](float wx, float wy) noexcept -> ImVec2 {
         return { std::round(origin.x + wx * s), std::round(origin.y + wy * s) };
     };
     auto blit = [&](Core::SkinSheet sheet, int sx, int sy, int sw, int sh, float dx, float dy, float dw, float dh) {
-        DrawSkinRect(draw, skin, tex, sheet, sx, sy, sw, sh, pt(dx, dy), pt(dx + dw, dy + dh));
+        // Unrounded: every sprite must sample on the same pixel grid as the chassis, or 1.5x looks uneven.
+        DrawSkinRect(
+            draw, skin, tex, sheet, sx, sy, sw, sh,
+            { origin.x + dx * s, origin.y + dy * s },
+            { origin.x + (dx + dw) * s, origin.y + (dy + dh) * s });
     };
 
     // 1. Base 275x116 Winamp Classic chassis (main.bmp) — 1:1 uniform scale, zero distortion.
@@ -391,15 +400,15 @@ bool PlayerUi::DrawWinampPlaylistChrome(
 
     const Core::WinampSkin& skin = *m_activeSkin;
     const std::uintptr_t tex = m_activeSkinTextureId;
-    const bool activeChrome = (m_modal == ModalKind::None);
+    const bool activeChrome = PlayerStaysActive();
     const int topY = activeChrome ? 0 : 21;
 
     const float totalW = max.x - min.x;
     const float totalH = max.y - min.y;
-    const float topH = std::round(20.0f * s);
-    const float botH = std::round(38.0f * s);
-    const float leftW = std::round(12.0f * s);
-    const float rightW = std::round(20.0f * s);
+    const float topH = 20.0f * s;
+    const float botH = 38.0f * s;
+    const float leftW = 12.0f * s;
+    const float rightW = 20.0f * s;
 
     if (totalW < (leftW + rightW + 40.0f) || totalH < (topH + botH + 40.0f))
         return false;
@@ -409,8 +418,8 @@ bool PlayerUi::DrawWinampPlaylistChrome(
     draw->AddRectFilled(min, max, IM_COL32(bg.r, bg.g, bg.b, 255));
 
     // Top bar: exact Winamp horizontal tiling (left 25px, repeating 25px tile, centered 100px title, right 25px).
-    const float capW = std::round(25.0f * s);
-    const float titleW = std::round(100.0f * s);
+    const float capW = 25.0f * s;
+    const float titleW = 100.0f * s;
     const float titleX0 = std::round(min.x + (totalW - titleW) * 0.5f);
     const float titleX1 = titleX0 + titleW;
 
@@ -420,54 +429,57 @@ bool PlayerUi::DrawWinampPlaylistChrome(
         { max.x - capW, min.y }, { max.x, min.y + topH });
 
     // Tile left filler between left cap and centered title (clipping last partial tile cleanly, no stretching!).
+    draw->PushClipRect({ min.x + capW, min.y }, { titleX0, min.y + topH }, true);
     for (float x = min.x + capW; x < titleX0; x += capW)
     {
-        const float wTile = std::min(capW, titleX0 - x);
-        const int srcW = std::max(1, static_cast<int>(std::round(wTile / s)));
-        DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 127, topY, srcW, 20,
-            { x, min.y }, { x + wTile, min.y + topH });
+        DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 127, topY, 25, 20,
+            { x, min.y }, { x + capW, min.y + topH });
     }
+    draw->PopClipRect();
     // Centered title graphic ("WINAMP PLAYLIST")
     DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 26, topY, 100, 20,
         { titleX0, min.y }, { titleX1, min.y + topH });
     // Tile right filler between centered title and right cap
+    draw->PushClipRect({ titleX1, min.y }, { max.x - capW, min.y + topH }, true);
     for (float x = titleX1; x < max.x - capW; x += capW)
     {
-        const float wTile = std::min(capW, (max.x - capW) - x);
-        const int srcW = std::max(1, static_cast<int>(std::round(wTile / s)));
-        DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 127, topY, srcW, 20,
-            { x, min.y }, { x + wTile, min.y + topH });
+        DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 127, topY, 25, 20,
+            { x, min.y }, { x + capW, min.y + topH });
     }
+    draw->PopClipRect();
 
     // Left & Right borders: exact Winamp vertical tiling in 29px steps (no stretching!).
-    const float tileH = std::round(29.0f * s);
+    const float tileH = 29.0f * s;
     const float midTop = min.y + topH;
     const float midBot = max.y - botH;
+    draw->PushClipRect({ min.x, midTop }, { max.x + 1.0f, midBot }, true);
     for (float y = midTop; y < midBot; y += tileH)
     {
-        const float hTile = std::min(tileH, midBot - y);
-        const int srcH = std::max(1, static_cast<int>(std::round(hTile / s)));
-        DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 0, 42, 12, srcH,
-            { min.x, y }, { min.x + leftW, y + hTile });
-        DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 31, 42, 20, srcH,
-            { max.x - rightW, y }, { max.x, y + hTile });
+        DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 0, 42, 12, 29,
+            { min.x, y }, { min.x + leftW, y + tileH });
+        DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 31, 42, 20, 29,
+            { max.x - rightW, y }, { max.x, y + tileH });
     }
+    draw->PopClipRect();
 
-    // Bottom bar: left 125px + right 150px (= 275px exact at 2x = 550px, zero stretching!).
-    const float botLeftW = std::round(125.0f * s);
-    const float botRightW = std::round(150.0f * s);
+    // Bottom bar: left 125px + right 150px (= 275px exact, zero stretching!).
+    const float botLeftW = 125.0f * s;
+    const float botRightW = 150.0f * s;
     const float botY = max.y - botH;
     DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 0, 72, 125, 38,
         { min.x, botY }, { min.x + botLeftW, max.y });
     DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 126, 72, 150, 38,
         { max.x - botRightW, botY }, { max.x, max.y });
     // If width ever exceeds 275*s, fill center gap with repeating 25px bottom tile (179,0,25,38).
-    for (float x = min.x + botLeftW; x < max.x - botRightW; x += capW)
+    if (min.x + botLeftW < max.x - botRightW - 0.5f)
     {
-        const float wTile = std::min(capW, (max.x - botRightW) - x);
-        const int srcW = std::max(1, static_cast<int>(std::round(wTile / s)));
-        DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 179, 0, srcW, 38,
-            { x, botY }, { x + wTile, max.y });
+        draw->PushClipRect({ min.x + botLeftW, botY }, { max.x - botRightW, max.y }, true);
+        for (float x = min.x + botLeftW; x < max.x - botRightW; x += capW)
+        {
+            DrawSkinRect(draw, skin, tex, Core::SkinSheet::Pledit, 179, 0, 25, 38,
+                { x, botY }, { x + capW, max.y });
+        }
+        draw->PopClipRect();
     }
 
     outListMin = { min.x + leftW + 2.0f, midTop + 2.0f };

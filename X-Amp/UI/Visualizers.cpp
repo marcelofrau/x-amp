@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 
 namespace XAmp::UI
 {
@@ -405,28 +406,187 @@ void RenderWaterfall(
 }
 }
 
+namespace
+{
+constexpr std::array<VisualizerMeta, kTotalVisualizers> kVisualizerRegistry = {{
+    // --- X-Amp Native (0..3) ---
+    { VisualizerMode::WinampFft, "winamp-fft", "Winamp FFT", "FFT", "X-Amp", VisualizerCategory::XAmp,
+      "Classic 32-band segmented Winamp spectrum with mirror floor & peak sparks" },
+    { VisualizerMode::CrtScope, "crt-scope", "CRT Scope", "CRT", "X-Amp", VisualizerCategory::XAmp,
+      "Dual-beam phosphor oscilloscope with circular XY stereo vectorscope" },
+    { VisualizerMode::Waterfall, "waterfall", "Waterfall", "WFL", "X-Amp", VisualizerCategory::XAmp,
+      "Scrolling 32-band time-frequency spectrogram heatmap" },
+    { VisualizerMode::AdTracker, "adtracker", "AdTracker II", "TRK", "X-Amp", VisualizerCategory::XAmp,
+      "8-channel retro tracker meters & live scrolling hex pattern matrix" },
+
+    // --- pulsrweb's looks (4..14 - 11 looks) ---
+    { VisualizerMode::PulsrStowage, "pulsr-stowage", "Pulsr · Stowage", "STW", "Pulsr", VisualizerCategory::Pulsr,
+      "A container yard loaded by the music: pulsrweb's own look" },
+    { VisualizerMode::PulsrIndigo, "pulsr-indigo", "Pulsr · Indigo", "IND", "Pulsr", VisualizerCategory::Pulsr,
+      "A cube that rolls out a relief of the sound: pulsrweb's own look" },
+    { VisualizerMode::PulsrIdkfa, "pulsr-idkfa", "Pulsr · Idkfa", "IDK", "Pulsr", VisualizerCategory::Pulsr,
+      "A nineties shooter that plays itself to the beat: pulsrweb's own look" },
+    { VisualizerMode::PulsrSpaghettify, "pulsr-spaghettify", "Pulsr · Spaghettify", "SPG", "Pulsr", VisualizerCategory::Pulsr,
+      "A black hole with the sound as the disc around it: pulsrweb's own look" },
+    { VisualizerMode::PulsrSpines, "pulsr-spines", "Pulsr · Spines", "SPN", "Pulsr", VisualizerCategory::Pulsr,
+      "A crate of record spines pulled out by the music: pulsrweb's own look" },
+    { VisualizerMode::PulsrClearwater, "pulsr-clearwater", "Pulsr · Clearwater", "CLR", "Pulsr", VisualizerCategory::Pulsr,
+      "Clear shallow water moved by the sound: pulsrweb's own look" },
+    { VisualizerMode::PulsrMotocross, "pulsr-motocross", "Pulsr · Motocross", "MTX", "Pulsr", VisualizerCategory::Pulsr,
+      "Riders on a dirt track shaped by the sound: pulsrweb's own look" },
+    { VisualizerMode::PulsrBside, "pulsr-bside", "Pulsr · B-Side", "BSD", "Pulsr", VisualizerCategory::Pulsr,
+      "A record with the sound cut into its grooves: pulsrweb's own look" },
+    { VisualizerMode::PulsrOg, "pulsr-og", "Pulsr · OG", "OG", "Pulsr", VisualizerCategory::Pulsr,
+      "The ridgelines pulsrweb began with: pulsrweb's own look" },
+    { VisualizerMode::PulsrP100, "pulsr-p100", "Pulsr · P100", "P10", "Pulsr", VisualizerCategory::Pulsr,
+      "White ridgelines on black: pulsrweb's own look" },
+    { VisualizerMode::PulsrVapor, "pulsr-vapor", "Pulsr · Vapor", "VPR", "Pulsr", VisualizerCategory::Pulsr,
+      "A marble bust on a tiled floor of sound: pulsrweb's own look" },
+
+    // --- X-Files Spectrum & Waves (15..24 — 10 visualizers) ---
+    { VisualizerMode::XfRadialSpectrum, "radial-spectrum", "Radial Spectrum", "RAD", "X-Files", VisualizerCategory::Spectrum,
+      "360-degree rainbow radial spectrum bars with floating peak stars" },
+    { VisualizerMode::XfCircularRadialSpectrum, "circular-radial", "Circular Radial", "CIR", "X-Files", VisualizerCategory::Spectrum,
+      "Mirrored dual-ring circular spectrum with pulsing bass core" },
+    { VisualizerMode::XfSpiralSpectrum, "spiral-spectrum", "Spiral Spectrum", "SPR", "X-Files", VisualizerCategory::Spectrum,
+      "Twin-arm logarithmic galaxy spiral with outward-radiating spectrum bars" },
+    { VisualizerMode::XfInvertedBars, "inverted-bars", "Inverted Bars", "INV", "X-Files", VisualizerCategory::Spectrum,
+      "Mirrored top-and-bottom hanging neon spectrum equalizer bars" },
+    { VisualizerMode::XfIsometricEqualizer, "isometric-eq", "Isometric EQ", "ISO", "X-Files", VisualizerCategory::Spectrum,
+      "3D isometric extruded glass prism equalizer pillars with shaded tops" },
+    { VisualizerMode::XfWaveform, "waveform", "Waveform", "WAV", "X-Files", VisualizerCategory::Spectrum,
+      "Layered neon stereo waveform ribbons with reactive glow fill" },
+    { VisualizerMode::XfWaveformTunnel, "waveform-tunnel", "Waveform Tunnel", "WVT", "X-Files", VisualizerCategory::Spectrum,
+      "Concentric audio waveform loops flying forward through a neon tunnel" },
+    { VisualizerMode::XfThreeDWave, "threed-wave", "3D Wave", "3DW", "X-Files", VisualizerCategory::Spectrum,
+      "Undulating 3D perspective sine-mesh ocean sculpted by live frequencies" },
+    { VisualizerMode::XfRetroOscilloscope, "retro-oscilloscope", "Retro Oscilloscope", "OSC", "X-Files", VisualizerCategory::Spectrum,
+      "Vintage green Tektronix phosphor scope with trigger lock & graticule" },
+    { VisualizerMode::XfLissajous, "lissajous", "Lissajous", "LIS", "X-Files", VisualizerCategory::Spectrum,
+      "Harmonic XY Lissajous phase attractor figures with phosphor trail" },
+
+    // --- X-Files Retro, Classic & Meters (25..31 — 7 visualizers) ---
+    { VisualizerMode::XfAnalogVuMeter, "analog-vu", "Analog VU Meter", "AVU", "X-Files", VisualizerCategory::RetroMeters,
+      "Warm backlit dual-channel hi-fi needle VU meters with red clip zone" },
+    { VisualizerMode::XfClassicVuMeter, "classic-vu", "Classic VU Meter", "CVU", "X-Files", VisualizerCategory::RetroMeters,
+      "Studio rack dual-arc silverface VU meters with dB scale & peak LEDs" },
+    { VisualizerMode::XfSynthwaveVuMeter, "synthwave-vu", "Synthwave VU Meter", "SVU", "X-Files", VisualizerCategory::RetroMeters,
+      "80s neon magenta/cyan VU meters over a glowing laser perspective grid" },
+    { VisualizerMode::XfXbox360Boot, "xbox360-boot", "Xbox 360 Boot", "360", "X-Files", VisualizerCategory::RetroMeters,
+      "Iconic luminous green X-sphere with orbiting energy rings & beat pulse" },
+    { VisualizerMode::XfGeiss, "geiss-fluid", "Geiss Fluid", "GSS", "X-Files", VisualizerCategory::RetroMeters,
+      "Classic Winamp Geiss-inspired flowing plasma waves & symmetric arcs" },
+    { VisualizerMode::XfPlasma, "plasma", "Plasma", "PLS", "X-Files", VisualizerCategory::RetroMeters,
+      "Old-school demoscene trigonometric color-cycling plasma field" },
+    { VisualizerMode::XfKaleidoscope, "kaleidoscope", "Kaleidoscope", "KLD", "X-Files", VisualizerCategory::RetroMeters,
+      "12-fold rotational symmetry stained-glass audio kaleidoscope" },
+
+    // --- X-Files Particles, Ambient & Scenes (32..44 — 13 visualizers) ---
+    { VisualizerMode::XfNightCity, "night-city", "Night City", "CTY", "X-Files", VisualizerCategory::AmbientFx,
+      "Audio-reactive neon skyscraper skyline with lit equalizer windows & rain" },
+    { VisualizerMode::XfNeonHarbor, "neon-harbor", "Neon Harbor", "HRB", "X-Files", VisualizerCategory::AmbientFx,
+      "Cyberpunk waterfront skyline shimmering in rippled harbor reflections" },
+    { VisualizerMode::XfCrystalCave, "crystal-cave", "Crystal Cave", "CRY", "X-Files", VisualizerCategory::AmbientFx,
+      "Faceted glowing quartz crystals resonating with harmonic frequencies" },
+    { VisualizerMode::XfFireParticles, "fire-particles", "Fire Particles", "FIR", "X-Files", VisualizerCategory::AmbientFx,
+      "Roaring volumetric ember & flame plumes surging with bass energy" },
+    { VisualizerMode::XfInfernoCore, "inferno-core", "Inferno Core", "INF", "X-Files", VisualizerCategory::AmbientFx,
+      "Blazing solar plasma reactor core with corona flares & orbiting sparks" },
+    { VisualizerMode::XfParticleBurst, "particle-burst", "Particle Burst", "BST", "X-Files", VisualizerCategory::AmbientFx,
+      "Beat-triggered firework shockwaves & rainbow particle explosions" },
+    { VisualizerMode::XfRipplePulse, "ripple-pulse", "Ripple Pulse", "RPL", "X-Files", VisualizerCategory::AmbientFx,
+      "Expanding concentric acoustic water-drop ripples triggered on beats" },
+    { VisualizerMode::XfFeedbackTrail, "feedback-trail", "Feedback Trail", "TRL", "X-Files", VisualizerCategory::AmbientFx,
+      "Zooming echo trail of geometric audio ribbons with rainbow decay" },
+    { VisualizerMode::XfOrbitingCircles, "orbiting-circles", "Orbiting Circles", "ORB", "X-Files", VisualizerCategory::AmbientFx,
+      "Harmonic planetary rings & glowing frequency moons in orbital motion" },
+    { VisualizerMode::XfNeonGlare, "neon-glare", "Neon Glare", "GLR", "X-Files", VisualizerCategory::AmbientFx,
+      "Anamorphic club laser beams & volumetric lens-flare light sweeps" },
+    { VisualizerMode::XfBokehDusk, "bokeh-dusk", "Bokeh Dusk", "BKH", "X-Files", VisualizerCategory::AmbientFx,
+      "Warm sunset twilight with soft floating out-of-focus bokeh circles" },
+    { VisualizerMode::XfFireflyBokeh, "firefly-bokeh", "Firefly Bokeh", "FFL", "X-Files", VisualizerCategory::AmbientFx,
+      "Enchanted midnight forest with glowing drifting audio-reactive fireflies" },
+    { VisualizerMode::XfLightTrails, "light-trails", "Light Trails", "LTR", "X-Files", VisualizerCategory::AmbientFx,
+      "Long-exposure highway light streaks curving with stereo audio flow" },
+
+    // --- X-Files 3D, Tunnels & Terrains (45..55 — 11 visualizers) ---
+    { VisualizerMode::XfThreeDOClassic, "threedo-classic", "3DO Classic Runway", "3DO", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "1993 3DO CD player undulating magic carpet of purple/yellow/red symbols" },
+    { VisualizerMode::XfThreeDO, "threedo-visualizer", "3DO Kaleido", "3DK", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "Retro 3DO psychedelic geometric ribbons & rotating neon polygons" },
+    { VisualizerMode::XfComanche, "comanche", "Comanche Terrain", "CMH", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "Voxel-space helicopter flyover across audio-sculpted canyon valleys" },
+    { VisualizerMode::XfTerrainGenerator, "terrain-generator", "Terrain Generator", "TRN", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "Procedural neon wireframe mountain range scrolling endlessly toward you" },
+    { VisualizerMode::XfLowPolyMountains, "lowpoly-mountains", "Low-Poly Mountains", "LPM", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "Faceted twilight alpine peaks with audio-reactive aurora & snowcaps" },
+    { VisualizerMode::XfVoxelMatrix, "voxel-matrix", "Voxel Matrix", "VXM", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "3D perspective grid of bouncing luminous frequency-mapped voxel cubes" },
+    { VisualizerMode::XfVoxelCanyon, "voxel-canyon", "Voxel Canyon", "VXC", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "Stepped terraced voxel gorge racing past beneath a glowing sky" },
+    { VisualizerMode::XfFloatingVoxelIsland, "floating-voxel-island", "Voxel Archipelago", "VXI", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "Floating sky islands of colorful voxel blocks bobbing to the bass" },
+    { VisualizerMode::XfMirrorTunnel, "mirror-tunnel", "Mirror Tunnel", "MTN", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "Infinite geometric mirror-hall corridor twisting in sync with the beat" },
+    { VisualizerMode::XfRealTunnel, "real-tunnel", "Real Tunnel", "RTN", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "Textured cylindrical warp tunnel with curving camera path & neon ribs" },
+    { VisualizerMode::XfStarfield, "starfield", "Starfield", "STR", "X-Files", VisualizerCategory::ThreeDTerrain,
+      "Deep-space hyperspace star warp with pulsar spectrum aperture & comets" },
+}};
+
+VisualPainter g_painter;
+}
+
+void SetVisualPainter(VisualPainter painter)
+{
+    g_painter = std::move(painter);
+}
+
+std::span<const VisualizerMeta> AllVisualizers() noexcept
+{
+    return kVisualizerRegistry;
+}
+
+const VisualizerMeta& GetVisualizerMeta(VisualizerMode mode) noexcept
+{
+    const auto idx = static_cast<std::size_t>(mode);
+    return kVisualizerRegistry[idx < kVisualizerRegistry.size() ? idx : 0];
+}
+
 const char* VisualizerModeShortName(VisualizerMode mode) noexcept
 {
-    switch (mode)
-    {
-    case VisualizerMode::WinampFft: return "FFT";
-    case VisualizerMode::CrtScope:  return "CRT";
-    case VisualizerMode::Waterfall: return "WFL";
-    case VisualizerMode::AdTracker: return "TRK";
-    }
-    return "FFT";
+    return GetVisualizerMeta(mode).shortName;
 }
 
 const char* VisualizerModeName(VisualizerMode mode) noexcept
 {
-    switch (mode)
+    return GetVisualizerMeta(mode).name;
+}
+
+const char* VisualizerCategoryName(VisualizerCategory cat) noexcept
+{
+    switch (cat)
     {
-    case VisualizerMode::WinampFft: return "Winamp FFT";
-    case VisualizerMode::CrtScope:  return "CRT Scope";
-    case VisualizerMode::Waterfall: return "Waterfall";
-    case VisualizerMode::AdTracker: return "AdTracker II";
+    case VisualizerCategory::All:           return "All";
+    case VisualizerCategory::Favorites:     return "Favorites";
+    case VisualizerCategory::XAmp:          return "X-Amp";
+    case VisualizerCategory::Pulsr:         return "Pulsr";
+    case VisualizerCategory::Spectrum:      return "Spectrum";
+    case VisualizerCategory::RetroMeters:   return "Retro & Meters";
+    case VisualizerCategory::AmbientFx:     return "Ambient & FX";
+    case VisualizerCategory::ThreeDTerrain: return "3D & Terrain";
     }
-    return "Winamp FFT";
+    return "All";
+}
+
+std::optional<VisualizerMode> FindVisualizerById(std::string_view id) noexcept
+{
+    for (const auto& meta : kVisualizerRegistry)
+    {
+        if (id == meta.id)
+            return meta.mode;
+    }
+    return std::nullopt;
 }
 
 void RenderVisualizerStage(
@@ -442,11 +602,21 @@ void RenderVisualizerStage(
     std::string_view trackSubtitle,
     float scale)
 {
-    fx.RenderBackdropFx(draw, min, max, theme, mode != VisualizerMode::Waterfall, scale);
+    if (g_painter)
+    {
+        const auto texture = g_painter(GetVisualizerMeta(mode).id, static_cast<int>(max.x - min.x), static_cast<int>(max.y - min.y),
+            analyzer, ImGui::GetIO().DeltaTime);
+        if (texture != 0)
+        {
+            draw->AddImage(reinterpret_cast<ImTextureID>(texture), min, max);
+            return;
+        }
+    }
 
+    fx.RenderBackdropFx(draw, min, max, theme, mode != VisualizerMode::Waterfall, scale);
     switch (mode)
     {
-    case VisualizerMode::WinampFft:
+    default: // and for a visual the GPU could not draw
         RenderFftSpectrum(draw, min, max, analyzer, fx, theme, vuPeakHold, scale);
         break;
     case VisualizerMode::AdTracker:
@@ -459,7 +629,6 @@ void RenderVisualizerStage(
         RenderWaterfall(draw, min, max, analyzer, theme, scale);
         break;
     }
-
     fx.RenderForegroundFx(draw, min, max, theme, scale);
 }
 }

@@ -73,6 +73,8 @@ public:
 
     void PushSamples(const float* left, const float* right, std::size_t count) noexcept;
     void Clear() noexcept;
+    // Copies what was played since `cursor` (at most what the ring holds) and moves it on.
+    std::size_t ReadSince(std::uint64_t& cursor, std::span<float> left, std::span<float> right) const noexcept;
     void Update(
         float deltaSeconds,
         bool isPlaying,
@@ -107,6 +109,7 @@ private:
     std::array<float, kAnalyzerRingSize> m_ringL{};
     std::array<float, kAnalyzerRingSize> m_ringR{};
     std::atomic<std::size_t> m_writePos{ 0 };
+    std::atomic<std::uint64_t> m_written{ 0 };
 
     float m_peakHoldL = 0.0f;
     float m_peakHoldR = 0.0f;

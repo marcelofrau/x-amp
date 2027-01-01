@@ -91,6 +91,21 @@ std::string FormatFixed2(double value)
     }
     return buf;
 }
+
+// Which list of visualizers `vis_mode` and `vis_favorites` count in. The first had 61, with 13 in places
+// 7 to 19 that are gone; eight others took places 7 to 14, and those after moved down by five.
+constexpr std::uint32_t kVisualizerList = 2;
+
+std::uint32_t FromFirstList(std::uint32_t mode)
+{
+    constexpr std::uint32_t kStowage = 4;
+    return mode < 8 ? mode : mode < 20 ? kStowage : mode - 5;
+}
+
+std::uint64_t FavoritesFromFirstList(std::uint64_t mask)
+{
+    return (mask & 0xFFu) | ((mask >> 20) << 15);
+}
 }
 
 void Settings::ResetDefaults()
@@ -115,6 +130,8 @@ Settings ParseSettings(std::string_view content, bool* outHadMalformedLines)
 {
     Settings s;
     bool malformed = false;
+    std::uint32_t visList = 1;
+    std::uint32_t visMode = s.visMode;
 
     std::size_t pos = 0;
     while (pos <= content.size())
@@ -155,11 +172,33 @@ Settings ParseSettings(std::string_view content, bool* outHadMalformedLines)
         }
         else if (key == "skin_nearest")
         {
-            s.skinNearestFilter = ParseBool(val, s.skinNearestFilter, ok);
+            // Retired by skin_smooth / skin_scale_pct
+        }
+        else if (key == "skin_smooth")
+        {
+            s.skinSmoothFilter = ParseBool(val, s.skinSmoothFilter, ok);
+        }
+        else if (key == "skin_scale_pct")
+        {
+            const std::uint32_t pct = ParseInt<std::uint32_t>(val, s.skinScalePct, ok);
+            s.skinScalePct = pct >= 200u ? 200u : (pct <= 100u ? 100u : 150u);
+        }
+        else if (key == "vis_list")
+        {
+            visList = ParseInt<std::uint32_t>(val, visList, ok);
         }
         else if (key == "vis_mode")
         {
-            s.visMode = static_cast<std::uint8_t>(ParseInt<std::uint32_t>(val, s.visMode, ok) % kVisualizerCount);
+            visMode = ParseInt<std::uint32_t>(val, visMode, ok);
+        }
+        else if (key == "vis_favorites")
+        {
+            s.visFavoritesMask = ParseInt<std::uint64_t>(val, s.visFavoritesMask, ok);
+        }
+        else if (key == "vis_auto_cycle_sec")
+        {
+            const std::uint32_t sec = ParseInt<std::uint32_t>(val, s.visAutoCycleSec, ok);
+            s.visAutoCycleSec = std::clamp(sec, 0u, 600u);
         }
         else if (key == "show_eq")
         {
@@ -297,6 +336,13 @@ Settings ParseSettings(std::string_view content, bool* outHadMalformedLines)
             malformed = true;
     }
 
+    if (visList < kVisualizerList)
+    {
+        visMode = FromFirstList(visMode);
+        s.visFavoritesMask = FavoritesFromFirstList(s.visFavoritesMask);
+    }
+    s.visMode = static_cast<std::uint8_t>(visMode % kVisualizerCount);
+
     if (outHadMalformedLines)
         *outHadMalformedLines = malformed;
     return s;
@@ -310,8 +356,14 @@ std::string SerializeSettings(const Settings& s)
     out += "theme_idx=" + std::to_string(s.themeIdx % kThemeCount) + "\n";
     if (!s.skinName.empty())
         out += "skin_name=" + s.skinName + "\n";
-    out += "skin_nearest=" + std::string(s.skinNearestFilter ? "1" : "0") + "\n";
+    out += "skin_smooth=" + std::string(s.skinSmoothFilter ? "1" : "0") + "\n";
+    out += "skin_scale_pct=" + std::to_string(s.skinScalePct) + "\n";
+    out += "vis_list=" + std::to_string(kVisualizerList) + "\n";
     out += "vis_mode=" + std::to_string(s.visMode % kVisualizerCount) + "\n";
+    if (s.visFavoritesMask != 0)
+        out += "vis_favorites=" + std::to_string(s.visFavoritesMask) + "\n";
+    if (s.visAutoCycleSec > 0)
+        out += "vis_auto_cycle_sec=" + std::to_string(std::clamp(s.visAutoCycleSec, 0u, 600u)) + "\n";
     out += "show_eq=" + std::string(s.showEq ? "1" : "0") + "\n";
     out += "show_pl=" + std::string(s.showPl ? "1" : "0") + "\n";
     out += "show_remaining=" + std::string(s.showRemaining ? "1" : "0") + "\n";

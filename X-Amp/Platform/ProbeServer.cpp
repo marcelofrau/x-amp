@@ -265,7 +265,7 @@ struct ProbeServer::Impl
         }
         else if (path == "/play" || path == "/pause" || path == "/stop" ||
                  path == "/next" || path == "/prev" || path == "/seek" ||
-                 path == "/fullscreen" || path == "/message")
+                 path == "/fullscreen" || path == "/message" || path == "/key")
         {
             if (!Core::IsProbeControlAuthorized(method, std::string_view(req, static_cast<std::size_t>(n))))
             {
