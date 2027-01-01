@@ -72,8 +72,10 @@ public:
 
     bool RemoveAt(std::size_t index);
     void RemoveSelected();
+    std::size_t RemoveIndices(const std::vector<std::size_t>& indices);
     std::size_t RemoveFolder(std::string_view folderPath);
     std::size_t RemoveSelectedFolder();
+    void SortByName();
 
     [[nodiscard]] Track* CurrentTrack() noexcept;
     [[nodiscard]] const Track* CurrentTrack() const noexcept;

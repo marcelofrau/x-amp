@@ -47,6 +47,14 @@ struct PlaybackSnapshot
     std::string path;
     std::string errorMessage;
     std::uint64_t trackEndedSeq = 0;
+
+    // Embedded audio & subtitle streams + live active subtitle line
+    std::vector<AudioTrackInfo> audioTracks;
+    int activeAudioStreamIndex = -1;
+    std::vector<SubtitleTrackInfo> subtitleTracks;
+    int activeSubtitleStreamIndex = -1;
+    std::string activeExternalSubtitlePath;
+    std::string activeSubtitleText;
 };
 
 struct VideoFrameSnapshot
@@ -77,6 +85,11 @@ public:
     void Stop();
     void SeekSeconds(double seconds);
 
+    void SelectAudioStream(int streamIndex);
+    void SelectEmbeddedSubtitle(int streamIndex);
+    void SelectExternalSubtitle(std::string path);
+    void DisableSubtitles();
+
     void SetVolume(std::uint32_t volume0To100);
     void SetBalance(std::int32_t balanceMinus100To100);
     void SetMuted(bool muted);
@@ -88,6 +101,8 @@ public:
     [[nodiscard]] PlaybackSnapshot Snapshot() const;
     // Zero-copy swap into caller's reusable buffer when a newer video frame is ready!
     bool SwapLatestVideoFrame(std::uint64_t lastSeenSeq, VideoFrameSnapshot& ioFrame);
+    // Thread-safe copy of last published RGBA frame for diagnostic /dump endpoint (only runs on demand).
+    bool CopyLatestVideoFrameForDump(VideoFrameSnapshot& outFrame) const;
 
     void UpdateAnalyzerForUi(float deltaSeconds);
     [[nodiscard]] const Core::Dsp::Analyzer& Analyzer() const noexcept { return m_analyzer; }
@@ -103,6 +118,10 @@ private:
         TogglePlayPause,
         Stop,
         Seek,
+        SelectAudioStream,
+        SelectEmbeddedSubtitle,
+        SelectExternalSubtitle,
+        DisableSubtitles,
         SetMix,
         SetEq,
         Suspend,
@@ -114,6 +133,7 @@ private:
     {
         CmdKind kind = CmdKind::Stop;
         std::size_t demoIdx = 0;
+        int streamIndex = -1;
         std::string path;
         bool flag = false;
         double seconds = 0.0;
@@ -152,6 +172,7 @@ private:
 
     mutable std::mutex m_videoMutex;
     VideoFrameSnapshot m_publishedVideo{};
+    VideoFrameSnapshot m_lastDumpVideo{};
     std::vector<std::uint8_t> m_workerRgbaScratch;
 
     // Worker-owned playback state
@@ -162,6 +183,7 @@ private:
     std::size_t m_demoIdx = 0;
     bool m_hasSource = false;
     bool m_wasPlayingBeforeSuspend = false;
+    bool m_audioClockAnchored = false;
     double m_durationSec = 0.0;
     double m_seekBaseSec = 0.0;
     std::chrono::steady_clock::time_point m_videoClockStart{};
@@ -179,6 +201,8 @@ private:
     std::string m_path;
     std::string m_error;
     std::uint64_t m_trackEndedSeq = 0;
+    std::vector<Core::SubtitleCue> m_externalSubCues;
+    std::string m_activeExternalSubPath;
 
     std::uint32_t m_volume = 82;
     std::int32_t m_balance = 0;

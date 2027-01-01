@@ -189,6 +189,75 @@ void Playlist::RemoveSelected()
     (void)RemoveAt(selectedIdx);
 }
 
+std::size_t Playlist::RemoveIndices(const std::vector<std::size_t>& indices)
+{
+    if (indices.empty() || m_tracks.empty())
+        return 0;
+
+    std::vector<std::size_t> sorted;
+    sorted.reserve(indices.size());
+    for (std::size_t idx : indices)
+    {
+        if (idx < m_tracks.size())
+            sorted.push_back(idx);
+    }
+    std::sort(sorted.begin(), sorted.end(), std::greater<std::size_t>{});
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+
+    std::size_t removed = 0;
+    for (std::size_t idx : sorted)
+    {
+        if (RemoveAt(idx))
+            ++removed;
+    }
+    return removed;
+}
+
+void Playlist::SortByName()
+{
+    if (m_tracks.size() <= 1)
+        return;
+
+    const std::string curPath = (currentIdx && *currentIdx < m_tracks.size()) ? m_tracks[*currentIdx].path : std::string{};
+    const std::string selPath = (selectedIdx < m_tracks.size()) ? m_tracks[selectedIdx].path : std::string{};
+
+    std::stable_sort(m_tracks.begin(), m_tracks.end(), [](const Track& a, const Track& b) {
+        const std::size_t n = std::min(a.displayName.size(), b.displayName.size());
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            const int ca = std::tolower(static_cast<unsigned char>(a.displayName[i]));
+            const int cb = std::tolower(static_cast<unsigned char>(b.displayName[i]));
+            if (ca != cb)
+                return ca < cb;
+        }
+        return a.displayName.size() < b.displayName.size();
+    });
+
+    if (!curPath.empty())
+    {
+        currentIdx.reset();
+        for (std::size_t i = 0; i < m_tracks.size(); ++i)
+        {
+            if (m_tracks[i].path == curPath)
+            {
+                currentIdx = i;
+                break;
+            }
+        }
+    }
+    if (!selPath.empty())
+    {
+        for (std::size_t i = 0; i < m_tracks.size(); ++i)
+        {
+            if (m_tracks[i].path == selPath)
+            {
+                selectedIdx = i;
+                break;
+            }
+        }
+    }
+}
+
 std::size_t Playlist::RemoveFolder(std::string_view folderPath)
 {
     std::size_t removed = 0;

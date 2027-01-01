@@ -1,5 +1,7 @@
 #include "AudioEngine.h"
+#include "Core/PerfMetrics.h"
 #include "Platform/Logger.h"
+#include "Platform/Win32FileSystem.h"
 
 #include <algorithm>
 #include <array>
@@ -78,6 +80,37 @@ void AudioEngine::SeekSeconds(double seconds)
     PushCommand(std::move(cmd));
 }
 
+void AudioEngine::SelectAudioStream(int streamIndex)
+{
+    Command cmd;
+    cmd.kind = CmdKind::SelectAudioStream;
+    cmd.streamIndex = streamIndex;
+    PushCommand(std::move(cmd));
+}
+
+void AudioEngine::SelectEmbeddedSubtitle(int streamIndex)
+{
+    Command cmd;
+    cmd.kind = CmdKind::SelectEmbeddedSubtitle;
+    cmd.streamIndex = streamIndex;
+    PushCommand(std::move(cmd));
+}
+
+void AudioEngine::SelectExternalSubtitle(std::string path)
+{
+    Command cmd;
+    cmd.kind = CmdKind::SelectExternalSubtitle;
+    cmd.path = std::move(path);
+    PushCommand(std::move(cmd));
+}
+
+void AudioEngine::DisableSubtitles()
+{
+    Command cmd;
+    cmd.kind = CmdKind::DisableSubtitles;
+    PushCommand(std::move(cmd));
+}
+
 void AudioEngine::SetVolume(std::uint32_t volume0To100)
 {
     m_volume = std::clamp(volume0To100, 0u, 100u);
@@ -147,6 +180,15 @@ bool AudioEngine::SwapLatestVideoFrame(std::uint64_t lastSeenSeq, VideoFrameSnap
     return true;
 }
 
+bool AudioEngine::CopyLatestVideoFrameForDump(VideoFrameSnapshot& outFrame) const
+{
+    std::lock_guard lock(m_videoMutex);
+    if (m_lastDumpVideo.width == 0 || m_lastDumpVideo.height == 0 || m_lastDumpVideo.rgba.empty())
+        return false;
+    outFrame = m_lastDumpVideo;
+    return true;
+}
+
 Core::Dsp::GraphicEq AudioEngine::EqCurvePreview() const
 {
     std::lock_guard lock(m_stateMutex);
@@ -156,17 +198,12 @@ Core::Dsp::GraphicEq AudioEngine::EqCurvePreview() const
 void AudioEngine::UpdateAnalyzerForUi(float deltaSeconds)
 {
     bool playing = false;
-    bool isVideo = false;
     Core::Dsp::TrackerLiveOverride tracker{};
     {
         std::lock_guard lock(m_stateMutex);
         playing = (m_published.state == PlaybackState::Playing);
-        isVideo = m_published.hasVideo;
         tracker = m_publishedTracker;
     }
-    // Skip FFT/VU/analyzer CPU work completely during video playback!
-    if (isVideo)
-        return;
     m_analyzer.Update(deltaSeconds, playing, tracker.valid ? &tracker : nullptr);
 }
 
@@ -210,6 +247,9 @@ void AudioEngine::PublishVideoFrame(std::vector<std::uint8_t>& convertedRgba, st
     m_publishedVideo.height = height;
     m_publishedVideo.rgba.swap(convertedRgba);
     ++m_publishedVideo.seq;
+    // Keep a lightweight snapshot copy only when frame dimensions/seq advance?
+    // Actually copying on every frame would add ~1ms memcpy; instead we save a copy inside Swap or only keep reference?
+    // Even better: App.cpp already owns m_videoFrame (the last swapped RGBA buffer!), so we don't need to copy here at all!
 }
 
 void AudioEngine::ClearPublishedVideoFrame()
@@ -222,6 +262,7 @@ void AudioEngine::ClearPublishedVideoFrame()
         m_publishedVideo.rgba.clear();
         ++m_publishedVideo.seq;
     }
+    m_lastDumpVideo = {};
 }
 
 void AudioEngine::PumpVideoFrameAtCurrentPos()
@@ -229,9 +270,19 @@ void AudioEngine::PumpVideoFrameAtCurrentPos()
     if (!m_hasVideoStream || m_isDemo)
         return;
 
-    const double pos = CurrentPositionSec();
+    double pos = CurrentPositionSec();
     bool unusedEof = false;
     m_decoder.PumpVideoUntilPts(pos, unusedEof);
+    if (!m_hasAudioStream)
+    {
+        double firstPts = 0.0;
+        if (m_decoder.PeekNextVideoPts(firstPts) && std::abs(firstPts - m_seekBaseSec) > 0.25)
+        {
+            m_seekBaseSec = firstPts;
+            m_videoClockStart = std::chrono::steady_clock::now();
+            pos = firstPts;
+        }
+    }
     std::uint32_t w = 0;
     std::uint32_t h = 0;
     if (m_decoder.PopVideoFrameForPts(pos, m_workerRgbaScratch, w, h))
@@ -241,6 +292,11 @@ void AudioEngine::PumpVideoFrameAtCurrentPos()
 void AudioEngine::PublishSnapshot()
 {
     const double pos = CurrentPositionSec();
+    std::string activeSub;
+    if (!m_activeExternalSubPath.empty())
+        activeSub = Core::ActiveSubtitleTextAt(m_externalSubCues, pos);
+    else if (!m_isDemo && m_decoder.ActiveSubtitleStreamIndex() >= 0)
+        activeSub = m_decoder.ActiveEmbeddedSubtitleAt(pos);
 
     std::lock_guard lock(m_stateMutex);
     m_published.state = m_state;
@@ -262,6 +318,23 @@ void AudioEngine::PublishSnapshot()
     m_published.errorMessage = m_error;
     m_published.trackEndedSeq = m_trackEndedSeq;
 
+    if (!m_isDemo && m_hasSource)
+    {
+        m_published.audioTracks = m_decoder.AudioTracks();
+        m_published.activeAudioStreamIndex = m_decoder.ActiveAudioStreamIndex();
+        m_published.subtitleTracks = m_decoder.SubtitleTracks();
+        m_published.activeSubtitleStreamIndex = m_decoder.ActiveSubtitleStreamIndex();
+    }
+    else
+    {
+        m_published.audioTracks.clear();
+        m_published.activeAudioStreamIndex = -1;
+        m_published.subtitleTracks.clear();
+        m_published.activeSubtitleStreamIndex = -1;
+    }
+    m_published.activeExternalSubtitlePath = m_activeExternalSubPath;
+    m_published.activeSubtitleText = std::move(activeSub);
+
     if (m_isDemo && m_hasSource)
         m_publishedTracker = m_demoSynth.Snapshot();
     else
@@ -277,6 +350,9 @@ void AudioEngine::HandleCommand(const Command& cmd)
         m_output.Flush();
         m_decoder.Close();
         ClearPublishedVideoFrame();
+        m_externalSubCues.clear();
+        m_activeExternalSubPath.clear();
+        Core::PerfMetrics::Global().Reset();
         m_eq.ResetFilterStates();
         m_analyzer.Clear();
 
@@ -321,6 +397,9 @@ void AudioEngine::HandleCommand(const Command& cmd)
         m_output.Flush();
         m_decoder.Close();
         ClearPublishedVideoFrame();
+        m_externalSubCues.clear();
+        m_activeExternalSubPath.clear();
+        Core::PerfMetrics::Global().Reset();
         m_eq.ResetFilterStates();
         m_analyzer.Clear();
 
@@ -367,6 +446,7 @@ void AudioEngine::HandleCommand(const Command& cmd)
         m_videoClockStart = std::chrono::steady_clock::now();
         m_samplesPlayedAtBase = m_output.SamplesPlayed();
         m_decodedFramesSinceSeek = 0;
+        m_audioClockAnchored = false;
 
         // Decode first video frame immediately so even a paused video renders cleanly
         if (m_hasVideoStream)
@@ -444,6 +524,7 @@ void AudioEngine::HandleCommand(const Command& cmd)
         m_videoClockStart = std::chrono::steady_clock::now();
         m_samplesPlayedAtBase = m_output.SamplesPlayed();
         m_decodedFramesSinceSeek = 0;
+        m_audioClockAnchored = false;
         m_state = PlaybackState::Stopped;
         if (m_hasVideoStream)
             PumpVideoFrameAtCurrentPos();
@@ -453,6 +534,7 @@ void AudioEngine::HandleCommand(const Command& cmd)
     case CmdKind::Seek:
         if (m_hasSource)
         {
+            const double prevPos = CurrentPositionSec();
             const double target = m_durationSec > 0.0
                 ? std::clamp(cmd.seconds, 0.0, std::max(0.0, m_durationSec - 0.1))
                 : std::max(0.0, cmd.seconds);
@@ -462,17 +544,85 @@ void AudioEngine::HandleCommand(const Command& cmd)
             if (m_isDemo)
                 m_demoSynth.SeekSeconds(target);
             else
-                m_decoder.SeekSeconds(target);
+                m_decoder.SeekSeconds(target, prevPos);
             m_seekBaseSec = target;
             m_videoClockStart = std::chrono::steady_clock::now();
             m_samplesPlayedAtBase = m_output.SamplesPlayed();
             m_decodedFramesSinceSeek = 0;
+            m_audioClockAnchored = false;
             if (m_hasVideoStream)
                 PumpVideoFrameAtCurrentPos();
             if (wasPlaying && (m_isDemo || m_hasAudioStream))
                 m_output.Start();
             PublishSnapshot();
         }
+        break;
+
+    case CmdKind::SelectAudioStream:
+        if (m_hasSource && !m_isDemo)
+        {
+            const double curPos = CurrentPositionSec();
+            const bool wasPlaying = (m_state == PlaybackState::Playing);
+            m_output.Flush();
+            m_eq.ResetFilterStates();
+            if (m_decoder.SelectAudioStream(cmd.streamIndex))
+            {
+                const auto& meta = m_decoder.Metadata();
+                m_sampleRate = meta.sampleRate;
+                m_channels = meta.channels;
+                m_bitrateKbps = meta.bitrateKbps;
+                m_decoder.SeekSeconds(curPos, -1.0);
+                m_seekBaseSec = curPos;
+                m_videoClockStart = std::chrono::steady_clock::now();
+                m_samplesPlayedAtBase = m_output.SamplesPlayed();
+                m_decodedFramesSinceSeek = 0;
+                m_audioClockAnchored = false;
+                if (m_hasVideoStream)
+                    PumpVideoFrameAtCurrentPos();
+            }
+            if (wasPlaying && m_hasAudioStream)
+                m_output.Start();
+            PublishSnapshot();
+        }
+        break;
+
+    case CmdKind::SelectEmbeddedSubtitle:
+        if (m_hasSource && !m_isDemo)
+        {
+            m_externalSubCues.clear();
+            m_activeExternalSubPath.clear();
+            m_decoder.SelectSubtitleStream(cmd.streamIndex);
+            PublishSnapshot();
+        }
+        break;
+
+    case CmdKind::SelectExternalSubtitle:
+        if (m_hasSource && !m_isDemo)
+        {
+            m_decoder.SelectSubtitleStream(-1);
+            m_externalSubCues.clear();
+            m_activeExternalSubPath.clear();
+            if (const auto bytes = Platform::Win32FileSystem::ReadFileBytesFromApp(cmd.path))
+            {
+                m_externalSubCues = Core::ParseSubtitleFile(cmd.path, *bytes);
+                m_activeExternalSubPath = cmd.path;
+                Platform::Logger::Info("subtitles",
+                    "loaded external subtitle \"" + cmd.path + "\" (" + std::to_string(m_externalSubCues.size()) + " cues)");
+            }
+            else
+            {
+                Platform::Logger::Warn("subtitles", "failed to read external subtitle \"" + cmd.path + "\"");
+            }
+            PublishSnapshot();
+        }
+        break;
+
+    case CmdKind::DisableSubtitles:
+        m_externalSubCues.clear();
+        m_activeExternalSubPath.clear();
+        if (m_hasSource && !m_isDemo)
+            m_decoder.SelectSubtitleStream(-1);
+        PublishSnapshot();
         break;
 
     case CmdKind::SetMix:
@@ -528,7 +678,7 @@ void AudioEngine::WorkerMain()
 
     while (!m_stopRequested.load(std::memory_order_acquire))
     {
-        // Drain pending commands
+        // Drain pending commands (coalesce consecutive Seek commands so rapid LT/RT presses stay instant)
         while (true)
         {
             Command cmd;
@@ -538,6 +688,14 @@ void AudioEngine::WorkerMain()
                     break;
                 cmd = std::move(m_commands.front());
                 m_commands.pop_front();
+                if (cmd.kind == CmdKind::Seek)
+                {
+                    while (!m_commands.empty() && m_commands.front().kind == CmdKind::Seek)
+                    {
+                        cmd = std::move(m_commands.front());
+                        m_commands.pop_front();
+                    }
+                }
             }
             if (cmd.kind == CmdKind::Shutdown)
                 break;
@@ -574,6 +732,7 @@ void AudioEngine::WorkerMain()
         // Silent video-only file (no audio stream)
         if (!m_isDemo && m_hasVideoStream && !m_hasAudioStream)
         {
+            const auto tWork0 = std::chrono::steady_clock::now();
             const double pos = CurrentPositionSec();
             bool videoEof = false;
             m_decoder.PumpVideoUntilPts(pos, videoEof);
@@ -581,6 +740,9 @@ void AudioEngine::WorkerMain()
             std::uint32_t h = 0;
             if (m_decoder.PopVideoFrameForPts(pos, m_workerRgbaScratch, w, h))
                 PublishVideoFrame(m_workerRgbaScratch, w, h);
+
+            const double workMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tWork0).count();
+            Core::PerfMetrics::Global().RecordWorkerTick(workMs, 0.0);
 
             if (videoEof && (m_durationSec <= 0.0 || pos >= m_durationSec - 0.05))
             {
@@ -608,13 +770,24 @@ void AudioEngine::WorkerMain()
             continue;
         }
 
+        auto& perf = Core::PerfMetrics::Global();
+        const auto tWork0 = std::chrono::steady_clock::now();
+        const std::size_t initialQueued = m_output.QueuedBuffers();
+        perf.audioQueuedBuffers.store(static_cast<std::uint32_t>(initialQueued), std::memory_order_relaxed);
+        if (initialQueued == 0 && m_decodedFramesSinceSeek > 0)
+            perf.audioUnderruns.fetch_add(1, std::memory_order_relaxed);
+
+        double audioDecodeMs = 0.0;
         // Keep 12 buffers (120 ms) queued for rock-solid audio even during heavy video keyframes.
         bool trackEnded = false;
         while (m_output.QueuedBuffers() < 12 && !m_stopRequested.load(std::memory_order_acquire))
         {
             std::size_t produced = 0;
             bool eof = false;
+            double firstSamplePtsSec = 0.0;
+            bool hasSamplePts = false;
 
+            const auto tAud0 = std::chrono::steady_clock::now();
             if (m_isDemo)
             {
                 const bool more = m_demoSynth.RenderStereo(bufL.data(), bufR.data(), XAudio2Output::kFramesPerBuffer);
@@ -623,15 +796,31 @@ void AudioEngine::WorkerMain()
             }
             else
             {
-                produced = m_decoder.DecodeFrames(bufL.data(), bufR.data(), XAudio2Output::kFramesPerBuffer, eof);
+                produced = m_decoder.DecodeFrames(
+                    bufL.data(),
+                    bufR.data(),
+                    XAudio2Output::kFramesPerBuffer,
+                    eof,
+                    &firstSamplePtsSec,
+                    &hasSamplePts);
+                perf.audioDecodeCalls.fetch_add(1, std::memory_order_relaxed);
             }
+            audioDecodeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tAud0).count();
 
             if (produced > 0)
             {
+                // Anchor the master audio clock to the exact stream PTS of the first audio block
+                // after Open/Seek so backward keyframe seeks or non-zero MKV start_time stay in 100% A/V sync!
+                if (!m_isDemo && !m_audioClockAnchored && hasSamplePts)
+                {
+                    m_seekBaseSec = std::max(0.0, firstSamplePtsSec);
+                    m_samplesPlayedAtBase = m_output.SamplesPlayed();
+                    m_decodedFramesSinceSeek = 0;
+                    m_audioClockAnchored = true;
+                }
+
                 m_eq.ProcessBlock(bufL.data(), bufR.data(), produced);
-                // Skip analyzer/VU FFT computation when playing video to dedicate CPU to smooth video decode!
-                if (!m_hasVideoStream)
-                    m_analyzer.PushSamples(bufL.data(), bufR.data(), produced);
+                m_analyzer.PushSamples(bufL.data(), bufR.data(), produced);
                 m_gainRamp.ProcessBlock(bufL.data(), bufR.data(), produced);
 
                 for (std::size_t i = 0; i < produced; ++i)
@@ -649,15 +838,34 @@ void AudioEngine::WorkerMain()
                 break;
             }
         }
+        perf.audioQueuedBuffers.store(static_cast<std::uint32_t>(m_output.QueuedBuffers()), std::memory_order_relaxed);
 
-        // Sync video frames to the XAudio2 master audio clock (zero-copy swap, zero swscale on skipped frames!)
+        // Decoupled video read-ahead + sync to the exact XAudio2 master audio clock!
+        int sleepMs = m_hasVideoStream ? 4 : 8;
         if (!m_isDemo && m_hasVideoStream)
         {
+            const double masterPts = CurrentPositionSec();
+            bool unusedVideoEof = false;
+            m_decoder.PumpVideoUntilPts(masterPts + 0.15, unusedVideoEof);
+
             std::uint32_t w = 0;
             std::uint32_t h = 0;
-            if (m_decoder.PopVideoFrameForPts(CurrentPositionSec(), m_workerRgbaScratch, w, h))
+            if (m_decoder.PopVideoFrameForPts(masterPts, m_workerRgbaScratch, w, h))
                 PublishVideoFrame(m_workerRgbaScratch, w, h);
+
+            double nextPts = 0.0;
+            if (m_decoder.PeekNextVideoPts(nextPts))
+            {
+                const double untilNextMs = (nextPts - CurrentPositionSec()) * 1000.0;
+                if (untilNextMs <= 2.0)
+                    sleepMs = 1;
+                else
+                    sleepMs = std::clamp(static_cast<int>(untilNextMs * 0.5), 1, 5);
+            }
         }
+
+        const double workMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tWork0).count();
+        perf.RecordWorkerTick(workMs, audioDecodeMs);
 
         if (trackEnded && m_output.QueuedBuffers() == 0)
         {
@@ -669,7 +877,7 @@ void AudioEngine::WorkerMain()
         {
             PublishSnapshot();
             std::unique_lock lock(m_cmdMutex);
-            m_cmdCv.wait_for(lock, std::chrono::milliseconds(m_hasVideoStream ? 5 : 8), [this] {
+            m_cmdCv.wait_for(lock, std::chrono::milliseconds(sleepMs), [this] {
                 return !m_commands.empty() || m_stopRequested.load(std::memory_order_acquire);
             });
         }
