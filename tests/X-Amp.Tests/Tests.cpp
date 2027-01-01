@@ -5,9 +5,13 @@
 #include "Core/Formats.h"
 #include "Core/GamepadLogic.h"
 #include "Core/LogRotation.h"
+#include "Core/PerfMetrics.h"
 #include "Core/Playlist.h"
+#include "Core/ProbeHelpers.h"
+#include "Core/Subtitles.h"
 #include "Core/Synth/DemoSynth.h"
 #include "Core/Version.h"
+#include "Core/WinampSkin.h"
 
 #include <array>
 #include <cmath>
@@ -39,7 +43,7 @@ void TestVersion()
     Check(
         XAmp::Core::kVersionMajor == 0 &&
         XAmp::Core::kVersionMinor == 2 &&
-        XAmp::Core::kVersionPatch == 2 &&
+        XAmp::Core::kVersionPatch == 7 &&
         XAmp::Core::kVersionBuild >= 0,
         "version constants");
 }
@@ -136,6 +140,31 @@ void TestPlaylistAndM3u8()
     Check(restored.NextIndex(true) == std::size_t{ 0 }, "repeat One stays on track");
     restored.repeat = RepeatMode::All;
     restored.currentIdx = restored.Tracks().size() - 1;
+
+    // Test SortByName preserves currentIdx/selectedIdx and sorts case-insensitively
+    Playlist sortPl;
+    sortPl.AddFile("E:\\z_movie.mkv");
+    sortPl.AddFile("E:\\alpha.mp3");
+    sortPl.AddFile("E:\\Beta.flac");
+    sortPl.currentIdx = 0; // z_movie
+    sortPl.selectedIdx = 2; // Beta
+    sortPl.SortByName();
+    Check(sortPl.Tracks().size() == 3 &&
+          sortPl.Tracks()[0].displayName == "alpha" &&
+          sortPl.Tracks()[1].displayName == "Beta" &&
+          sortPl.Tracks()[2].displayName == "z_movie" &&
+          sortPl.currentIdx == std::size_t{ 2 } &&
+          sortPl.selectedIdx == 1,
+        "playlist SortByName sorts case-insensitively and tracks current/selected");
+
+    // Test RemoveIndices (batch multi-select removal)
+    const std::size_t batchRemoved = sortPl.RemoveIndices({ 0, 2, 0, 99 });
+    Check(batchRemoved == 2 &&
+          sortPl.Tracks().size() == 1 &&
+          sortPl.Tracks()[0].displayName == "Beta" &&
+          !sortPl.currentIdx.has_value() &&
+          sortPl.selectedIdx == 0,
+        "playlist RemoveIndices removes batch cleanly and updates indices");
     Check(restored.NextIndex(true) == std::size_t{ 0 }, "repeat All wraps to start");
     restored.repeat = RepeatMode::Off;
     Check(!restored.NextIndex(true).has_value(), "repeat Off stops at end");
@@ -275,6 +304,156 @@ void TestLogRotation()
         "log rotation moves active log at threshold");
     fs::remove_all(tempDir, ec);
 }
+
+void TestProbeHelpersAndPerfMetrics()
+{
+    using namespace XAmp::Core;
+
+    Check(JsonEscape("a\"b\\c\n\t") == "a\\\"b\\\\c\\n\\t", "probe json escape");
+    Check(UrlDecode("E%3A%5CVideos%20HD%5Ctest+clip.mp4") == "E:\\Videos HD\\test clip.mp4", "probe url decode");
+
+    std::string path, query;
+    SplitHttpTarget("/play?path=E%3A%5Cclip.mp4&index=2", path, query);
+    Check(path == "/play" && QueryParam(query, "index") == "2" && QueryParam(query, "missing").empty(),
+        "probe http target split and query param");
+
+    Check(TailLines("l1\nl2\nl3\nl4\n", 2) == "l3\nl4\n", "probe tail_lines");
+
+    Check(IsProbeControlAuthorized("POST", "POST /play HTTP/1.1\r\nHost: x\r\nX-XAmp-Control: 1\r\n\r\n"),
+        "probe control auth accepts POST + header");
+    Check(!IsProbeControlAuthorized("GET", "GET /play HTTP/1.1\r\nX-XAmp-Control: 1\r\n\r\n") &&
+          !IsProbeControlAuthorized("POST", "POST /play HTTP/1.1\r\nHost: x\r\n\r\n"),
+        "probe control auth rejects GET or missing header");
+
+    const double vals[] = { 10.0, 20.0, 30.0, 40.0, 50.0 };
+    const PerfStats st = ComputePerfStats(vals, 5);
+    Check(st.samples == 5 && std::abs(st.avg - 30.0) < 0.01 &&
+          std::abs(st.minVal - 10.0) < 0.01 && std::abs(st.p50 - 30.0) < 0.01 &&
+          std::abs(st.maxVal - 50.0) < 0.01,
+        "probe perf stats computation");
+
+    PerfMetrics metrics;
+    metrics.SetHwAccelAvailable("d3d11va,d3d12va");
+    RenderFrameSample rs{};
+    rs.frameTotalMs = 25.0;
+    rs.videoUploadMs = 3.5;
+    rs.uiMs = 2.0;
+    rs.presentMs = 12.0;
+    rs.hadVideoUpload = true;
+    metrics.RecordRenderFrame(rs);
+    metrics.RecordVideoDecode(18.5);
+    metrics.RecordSwsScale(7.2);
+    metrics.RecordDemuxRead(1.1);
+    metrics.RecordAvSyncLag(45.0);
+    metrics.videoFramesDecoded.fetch_add(1);
+    metrics.videoFramesConverted.fetch_add(1);
+    metrics.videoFramesUploaded.fetch_add(1);
+
+    const std::string json = metrics.BuildPerfJson(false);
+    Check(json.find("\"dominant_stage\":\"video_decode\"") != std::string::npos &&
+          json.find("\"hwaccel_available\":\"d3d11va,d3d12va\"") != std::string::npos &&
+          json.find("\"slow_gt20_window\":1") != std::string::npos,
+        "perf metrics builds valid telemetry json with dominant stage");
+
+    (void)metrics.BuildPerfJson(true);
+    const std::string afterReset = metrics.BuildPerfJson(false);
+    Check(afterReset.find("\"total_frames\":0") != std::string::npos &&
+          afterReset.find("\"hwaccel_available\":\"d3d11va,d3d12va\"") != std::string::npos,
+        "perf metrics reset clears counters while preserving hwaccel list");
+}
+
+void TestSubtitlesParser()
+{
+    using namespace XAmp::Core;
+
+    Check(IsSubtitleFile("movie.srt") && IsSubtitleFile("MOVIE.VTT") &&
+          IsSubtitleFile("ep01.ass") && IsSubtitleFile("ep01.SSA") &&
+          !IsSubtitleFile("movie.mkv"),
+        "subtitle extension detection");
+
+    // Latin-1 / Windows-1252 PT-BR SRT with HTML tags
+    std::string srt = "1\r\n00:00:01,500 --> 00:00:04,250\r\n<i>Ol\xE1, cora\xE7\xE3o!</i>\r\n\r\n"
+                      "2\r\n00:00:05,000 --> 00:00:08,000\r\nSegunda linha\r\n";
+    const auto srtCues = ParseSubtitleFile("filme.srt", srt);
+    Check(srtCues.size() == 2 &&
+          std::abs(srtCues[0].startSec - 1.5) < 0.01 &&
+          srtCues[0].text == "Ol\xC3\xA1, cora\xC3\xA7\xC3\xA3o!" &&
+          ActiveSubtitleTextAt(srtCues, 2.0) == "Ol\xC3\xA1, cora\xC3\xA7\xC3\xA3o!" &&
+          ActiveSubtitleTextAt(srtCues, 4.5).empty(),
+        "SRT parser decodes Latin-1 PT-BR accents, strips HTML tags, and queries by time");
+
+    // ASS parser + override tag stripping + \N line breaks
+    const std::string ass =
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an8\\i1}Hello{\\i0}\\NWorld\n";
+    const auto assCues = ParseSubtitleFile("anime.ass", ass);
+    Check(assCues.size() == 1 &&
+          std::abs(assCues[0].startSec - 10.0) < 0.01 &&
+          assCues[0].text == "Hello\nWorld" &&
+          ActiveSubtitleTextAt(assCues, 12.0) == "Hello\nWorld",
+        "ASS parser strips override tags and converts \\N line breaks");
+
+    // FFmpeg AVSubtitleRect::ass payload extraction (8 commas before text)
+    const std::string ffAss = "12,0,Default,,0,0,0,,{\\pos(10,20)}Test\\NLine";
+    Check(CleanSubtitleText(ExtractAssPayload(ffAss)) == "Test\nLine",
+        "FFmpeg AVSubtitleRect ASS payload extraction and cleaning");
+}
+
+void TestWinampSkins()
+{
+    using namespace XAmp::Core;
+
+    Check(FormatSkinDisplayName("TUI-AMP.wsz") == "TUI-AMP" &&
+          FormatSkinDisplayName("WinAmp_II.wsz") == "WinAmp II" &&
+          FormatSkinDisplayName("E:\\skins\\Bento_Classified.WSZ") == "Bento Classified",
+        "Winamp skin display name formatting");
+
+    Settings cfg;
+    cfg.skinName = "TUI-AMP.wsz";
+    const Settings parsedCfg = ParseSettings(SerializeSettings(cfg));
+    Check(parsedCfg.skinName == "TUI-AMP.wsz", "config persists skin_name round-trip");
+
+#ifdef XAMP_ASSETS_SKINS_DIR
+    const std::filesystem::path skinsDir(XAMP_ASSETS_SKINS_DIR);
+    std::vector<std::filesystem::path> wszFiles;
+    if (std::filesystem::exists(skinsDir))
+    {
+        for (const auto& entry : std::filesystem::directory_iterator(skinsDir))
+        {
+            if (entry.is_regular_file() && entry.path().extension() == ".wsz")
+                wszFiles.push_back(entry.path());
+        }
+    }
+    Check(wszFiles.size() >= 30, "all 30 bundled WACUP .wsz skins present");
+
+    std::size_t loadedCount = 0;
+    for (const auto& fullPath : wszFiles)
+    {
+        const std::string fileName = fullPath.filename().string();
+        std::ifstream f(fullPath, std::ios::binary | std::ios::ate);
+        std::vector<std::uint8_t> bytes;
+        if (f)
+        {
+            const auto sz = f.tellg();
+            if (sz > 0)
+            {
+                bytes.resize(static_cast<std::size_t>(sz));
+                f.seekg(0, std::ios::beg);
+                f.read(reinterpret_cast<char*>(bytes.data()), sz);
+            }
+        }
+        WinampSkin skin;
+        std::string err;
+        const bool ok = !bytes.empty() && LoadWinampSkinFromBytes(bytes, FormatSkinDisplayName(fileName), skin, &err);
+        if (ok && skin.IsValid() && skin.HasSheet(SkinSheet::Main))
+            ++loadedCount;
+        else
+            std::cerr << "  Skin failed: " << fileName << " (" << err << ")\n";
+    }
+    Check(loadedCount == wszFiles.size(), "every bundled WACUP .wsz skin decodes cleanly into a valid atlas");
+#endif
+}
 }
 
 int main()
@@ -288,6 +467,9 @@ int main()
     TestDemoSynthAll12Songs();
     TestGamepadLogic();
     TestLogRotation();
+    TestProbeHelpersAndPerfMetrics();
+    TestSubtitlesParser();
+    TestWinampSkins();
 
     if (g_failures > 0)
     {

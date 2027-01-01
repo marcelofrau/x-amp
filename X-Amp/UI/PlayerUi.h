@@ -5,11 +5,17 @@
 #include "Core/Config.h"
 #include "Core/GamepadLogic.h"
 #include "Core/Playlist.h"
+#include "Core/WinampSkin.h"
+#include "Platform/XFilesImport.h"
 #include "UI/M0DebugOverlay.h"
 #include "UI/Theme.h"
 #include "UI/VisualFx.h"
 
 #include <cstdint>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -18,12 +24,16 @@ namespace XAmp::UI
 enum class ModalKind : std::uint8_t
 {
     None,
+    MainMenu,
+    AudioTracks,
+    SubtitleTracks,
     Equalizer,
     Browser,
     RecursivePrompt,
     PlaylistActions,
     Preferences,
     M0Diagnostics,
+    XFilesImport,
 };
 
 struct VideoSurfaceInfo
@@ -83,9 +93,55 @@ public:
     [[nodiscard]] const Theme& ActiveTheme() const noexcept;
     [[nodiscard]] bool ConsumeThemeChanged() noexcept;
 
+    void SetPackagedSkinsDir(std::string dir);
+    [[nodiscard]] bool ConsumeSkinAtlasDirty() noexcept;
+    [[nodiscard]] const Core::WinampSkin* ActiveWinampSkin() const noexcept;
+    void SetSkinAtlasTextureId(std::uintptr_t textureId) noexcept;
+
+    // Thread-safe hooks for Platform::ProbeServer
+    struct ProbeUiState
+    {
+        bool fullscreen = false;
+        bool preferVideo = true;
+        std::uint8_t visMode = 0;
+        std::uint8_t themeIdx = 0;
+        std::uint8_t modalKind = 0;
+        std::size_t playlistCount = 0;
+        std::int32_t currentTrackIndex = -1;
+    };
+
+    enum class ProbeCommandKind : std::uint8_t
+    {
+        PlayIndex,
+        PlayPath,
+        Play,
+        Pause,
+        Stop,
+        Next,
+        Prev,
+        Seek,
+        SetFullscreen,
+        ShowMessage,
+    };
+
+    struct ProbeCommand
+    {
+        ProbeCommandKind kind = ProbeCommandKind::Play;
+        std::size_t index = 0;
+        double seconds = 0.0;
+        int flag = -1; // -1 toggle, 0 off, 1 on
+        std::string text;
+    };
+
+    [[nodiscard]] ProbeUiState SnapshotProbeUiState() const;
+    [[nodiscard]] std::string BuildPlaylistJsonForProbe() const;
+    void EnqueueProbeCommand(ProbeCommand cmd);
+
 private:
+    void DrainProbeCommands();
+    void SyncProbeSnapshot();
     void LoadPersistence();
-    void SaveConfig(bool force);
+    bool SaveConfig(bool force);
     void SavePlaylist(bool force);
     void PushSettingsToEngine();
     void ShowToast(std::string text, bool isError = false, float durationSec = 3.2f);
@@ -97,6 +153,11 @@ private:
 
     void HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyActions& keys, const Audio::PlaybackSnapshot& snap, float dt);
     void HandleModalInput(const Core::GamepadFrameState& pad, const KeyActions& keys);
+    void OpenXFilesImport();
+    void AdvanceXFilesImport();
+    void CloseXFilesImport();
+    void PollXFilesImport();
+    void RenderXFilesImport(float width, float height, float scale);
 
     enum class DeckButton : std::size_t
     {
@@ -121,6 +182,7 @@ private:
 
     void ToggleFullscreenStage();
     void CycleStageView(bool hasVideo, int direction);
+    void TriggerVisualizerOsd(std::string text);
     void OpenBrowserModal();
     void RefreshBrowserDir();
     void EnterBrowserSelected();
@@ -136,9 +198,26 @@ private:
         float hudAlpha,
         float scale);
     void RenderCompactDeck(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
+    void RenderWinampClassicDeck(ImDrawList* draw, ImVec2 origin, float winampScale, const Audio::PlaybackSnapshot& snap);
+    bool DrawWinampPlaylistChrome(ImDrawList* draw, ImVec2 min, ImVec2 max, float winampScale, ImVec2& outListMin, ImVec2& outListMax) const;
     void RenderPlaylistDock(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
     void RenderEqualizerOverlay(std::uint32_t width, std::uint32_t height, float scale);
+    void RenderMainMenuFlyout(std::uint32_t width, std::uint32_t height, float scale);
+    void RenderAudioTracksFlyout(std::uint32_t width, std::uint32_t height, float scale);
+    void RenderSubtitleTracksFlyout(std::uint32_t width, std::uint32_t height, float scale);
+    void RenderPlaylistMenuFlyout(std::uint32_t width, std::uint32_t height, float scale);
+    void RenderVideoSubtitlesOverlay(
+        ImDrawList* draw,
+        ImVec2 videoMin,
+        ImVec2 videoMax,
+        const Audio::PlaybackSnapshot& snap,
+        float hudAlpha,
+        float scale);
+    void RefreshFolderSubtitles(const std::string& videoPath, bool force);
+    void ExecutePlaylistMenuItem(int itemIndex);
+    void RemoveMultiSelectedTracks();
     void RenderLegendFooter(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
+    void RenderFullscreenPlaybackOsd(ImDrawList* draw, std::uint32_t width, std::uint32_t height, const Audio::PlaybackSnapshot& snap, float hudAlpha, float scale);
     void RenderActiveModal(const M0OverlayContext& diagCtx, const Core::GamepadFrameState& pad, float dt, std::uint32_t width, std::uint32_t height, float scale);
     void RenderToastOverlay(ImDrawList* draw, std::uint32_t width, float scale);
 
@@ -148,6 +227,14 @@ private:
     M0DebugOverlay m_m0Overlay;
 
     ModalKind m_modal = ModalKind::None;
+    enum class ImportStep { Choose, Waiting, Review, NextPage };
+    ImportStep m_importStep = ImportStep::Choose;
+    Platform::XFilesImport m_xfilesImport;
+    Platform::XFilesPage m_importPage;
+    int m_importScope = 0;
+    std::int32_t m_importAfterId = 0;
+    std::string m_importCaller;
+    std::string m_importMessage;
     int m_eqCursor = 0; // 0=PRE, 1..10=bands 0..9
     bool m_playlistScrollNeeded = true;
     bool m_browserScrollNeeded = false;
@@ -160,12 +247,23 @@ private:
     std::string m_browserStatus;
     std::string m_pendingRecursiveFolder;
 
-    // Modal menus cursor
+    // Modal menus cursor & playlist multi-select mode (initiated from Manage Playlist menu)
+    int m_mainMenuCursor = 0;
     int m_menuCursor = 0;
     int m_prefsCursor = 0;
+    int m_trackMenuCursor = 0;
+    bool m_multiSelectMode = false;
+    std::set<std::size_t> m_multiSelected;
 
-    // Continuous analog/trigger helpers
+    // External folder subtitle discovery cache for the active video
+    std::string m_folderSubScanPath;
+    std::vector<std::string> m_folderSubFiles;
+
+    // Stepped trigger seek & analog volume helpers
     float m_triggerHoldSec = 0.0f;
+    float m_triggerRepeatTimer = 0.0f;
+    double m_pendingSeekPos = 0.0;
+    float m_pendingSeekTimer = 0.0f;
     float m_volAccum = 0.0f;
     float m_balAccum = 0.0f;
     float m_marqueeOffset = 0.0f;
@@ -192,6 +290,11 @@ private:
     float m_lastPointerY = -1.0f;
     std::string m_lastVideoPath;
 
+    // Milkdrop-style transient visualizer name OSD
+    std::string m_visOsdText;
+    float m_visOsdTimer = 0.0f;
+    float m_visOsdAlpha = 0.0f;
+
     // Toast banner & smooth UI animation state
     VisualFxState m_fx{};
     ModalKind m_lastModal = ModalKind::None;
@@ -201,5 +304,30 @@ private:
     std::string m_toastText;
     bool m_toastIsError = false;
     float m_toastRemaining = 0.0f;
+
+    // Thread-safe bridge for live HTTP probe server
+    mutable std::mutex m_probeMutex;
+    ProbeUiState m_probeState{};
+    std::vector<Core::Track> m_probePlaylistCopy;
+    std::deque<ProbeCommand> m_probeCommands;
+
+    // Winamp Classic (.wsz) skin catalog & active skin state
+    struct SkinCatalogEntry
+    {
+        std::string id;
+        std::string displayName;
+        std::string fullPath;
+    };
+    void DiscoverSkins();
+    void CycleThemeOrSkin(int step);
+    bool ApplyWinampSkinById(std::string_view skinId, bool showToast);
+
+    std::string m_packagedSkinsDir;
+    std::vector<SkinCatalogEntry> m_skinCatalog;
+    std::optional<Core::WinampSkin> m_activeSkin;
+    Theme m_activeSkinTheme{};
+    std::string m_activeSkinThemeName;
+    std::uintptr_t m_activeSkinTextureId = 0;
+    bool m_skinAtlasDirty = false;
 };
 }

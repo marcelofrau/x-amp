@@ -82,30 +82,19 @@ void DrawRackChassis(
     for (float y = min.y + step; y < max.y - 2.0f; y += step)
         draw->AddLine({ min.x + 2.0f, y }, { max.x - 2.0f, y }, brushCol, 1.0f);
 
-    // Crisp 3D outer metallic bevel
-    const ImU32 hi = focused ? theme.lcdAccent.ToImU32(0.95f) : theme.bevelHi.ToImU32(0.95f);
-    const ImU32 lo = theme.bevelLo.ToImU32(1.0f);
-    const float bw = focused ? std::max(2.0f, 2.5f * scale) : std::max(1.5f, 2.0f * scale);
+    // Clean single 1px metallic rack border (no loud double cyan frame)
+    const ImU32 hi = focused ? theme.bevelHi.ToImU32(0.55f) : theme.bevelHi.ToImU32(0.35f);
+    const ImU32 lo = theme.bevelLo.ToImU32(0.92f);
+    const float bw = std::max(1.0f, 1.2f * scale);
 
     draw->AddLine({ min.x, min.y }, { max.x, min.y }, hi, bw);
     draw->AddLine({ min.x, min.y }, { min.x, max.y }, hi, bw);
     draw->AddLine({ min.x, max.y }, { max.x, max.y }, lo, bw);
     draw->AddLine({ max.x, min.y }, { max.x, max.y }, lo, bw);
 
-    if (focused)
-    {
-        draw->AddRect(
-            { min.x + 1.0f, min.y + 1.0f },
-            { max.x - 1.0f, max.y - 1.0f },
-            theme.lcdAccent.ToImU32(0.85f),
-            0.0f,
-            0,
-            std::max(1.5f, 2.0f * scale));
-    }
-
-    // Corner rack screws
+    // Subtle corner rack screws
     const float inset = std::max(6.0f, 8.0f * scale);
-    const float r = std::max(2.5f, 3.2f * scale);
+    const float r = std::max(2.2f, 2.8f * scale);
     DrawCornerScrew(draw, { min.x + inset, min.y + inset }, r, theme);
     DrawCornerScrew(draw, { max.x - inset, min.y + inset }, r, theme);
     DrawCornerScrew(draw, { min.x + inset, max.y - inset }, r, theme);
@@ -121,56 +110,34 @@ void DrawWinampTitleBar(
     bool focused,
     float scale)
 {
-    draw->AddRectFilled(min, max, theme.titleBg.ToImU32(1.0f));
-    draw->AddLine({ min.x, max.y }, { max.x, max.y }, theme.bevelLo.ToImU32(1.0f), 1.0f);
+    draw->AddRectFilled(min, max, theme.titleBg.ToImU32(0.85f));
+    draw->AddLine({ min.x + 8.0f * scale, max.y }, { max.x - 8.0f * scale, max.y }, theme.bevelLo.ToImU32(0.85f), 1.0f);
 
     const float h = max.y - min.y;
-    const float cy = (min.y + max.y) * 0.5f;
+    const float cy = std::round((min.y + max.y) * 0.5f);
     const ImVec2 textSize = ImGui::CalcTextSize(title);
-    const float plateW = std::min((max.x - min.x) * 0.60f, textSize.x + 44.0f * scale);
-    const float plateX0 = (min.x + max.x - plateW) * 0.5f;
-    const float plateX1 = plateX0 + plateW;
-    const float pad = 16.0f * scale;
+    const float titleX0 = (min.x + max.x - textSize.x) * 0.5f;
+    const float titleX1 = titleX0 + textSize.x;
+    const float pad = 18.0f * scale;
+    const float gap = 14.0f * scale;
 
-    // Classic Winamp horizontal grip stripes left and right
-    const ImU32 stripeHi = focused ? theme.lcdAccent.ToImU32(0.85f) : theme.titleStripe.ToImU32(0.95f);
-    const ImU32 stripeLo = theme.bevelLo.ToImU32(0.85f);
-    const float stripeGap = std::max(3.5f, 4.5f * scale);
+    // Classic Winamp 3-line brushed horizontal bars flanking the clean borderless title text
+    const float linePitch = std::max(3.0f, std::round(4.0f * scale));
+    const ImU32 outerLineCol = focused ? theme.bevelHi.ToImU32(0.45f) : theme.titleStripe.ToImU32(0.35f);
+    const ImU32 midLineCol = focused ? theme.lcdAccent.ToImU32(0.60f) : theme.titleStripe.ToImU32(0.45f);
     for (int i = -1; i <= 1; ++i)
     {
-        const float y = cy + static_cast<float>(i) * stripeGap;
-        if (plateX0 - pad > min.x + pad)
-        {
-            draw->AddLine({ min.x + pad, y }, { plateX0 - 10.0f * scale, y }, stripeHi, 1.5f);
-            draw->AddLine({ min.x + pad, y + 1.5f }, { plateX0 - 10.0f * scale, y + 1.5f }, stripeLo, 1.0f);
-        }
-        if (max.x - pad > plateX1 + pad)
-        {
-            draw->AddLine({ plateX1 + 10.0f * scale, y }, { max.x - pad, y }, stripeHi, 1.5f);
-            draw->AddLine({ plateX1 + 10.0f * scale, y + 1.5f }, { max.x - pad, y + 1.5f }, stripeLo, 1.0f);
-        }
+        const float ly = cy + static_cast<float>(i) * linePitch;
+        const ImU32 col = (i == 0) ? midLineCol : outerLineCol;
+        if (titleX0 - gap > min.x + pad)
+            draw->AddLine({ min.x + pad, ly }, { titleX0 - gap, ly }, col, 1.0f);
+        if (max.x - pad > titleX1 + gap)
+            draw->AddLine({ titleX1 + gap, ly }, { max.x - pad, ly }, col, 1.0f);
     }
 
-    // Sunken obsidian center plate with glowing cyan dots (preview.png signature!)
-    const ImVec2 pMin{ plateX0, min.y + 3.0f * scale };
-    const ImVec2 pMax{ plateX1, max.y - 3.0f * scale };
-    draw->AddRectFilled(pMin, pMax, theme.lcdBg.ToImU32(1.0f), 2.0f * scale);
-    draw->AddRect(pMin, pMax, focused ? theme.lcdAccent.ToImU32(0.9f) : theme.bevelHi.ToImU32(0.6f), 2.0f * scale, 0, 1.0f);
-
-    const float dotSz = std::max(3.0f, 4.0f * scale);
-    const ImU32 dotCol = focused ? theme.lcdFg.ToImU32(1.0f) : theme.lcdAccent.ToImU32(0.9f);
-    draw->AddRectFilled(
-        { pMin.x + 8.0f * scale, cy - dotSz * 0.5f },
-        { pMin.x + 8.0f * scale + dotSz, cy + dotSz * 0.5f },
-        dotCol);
-    draw->AddRectFilled(
-        { pMax.x - 8.0f * scale - dotSz, cy - dotSz * 0.5f },
-        { pMax.x - 8.0f * scale, cy + dotSz * 0.5f },
-        dotCol);
-
     draw->AddText(
-        { (pMin.x + pMax.x - textSize.x) * 0.5f, min.y + (h - textSize.y) * 0.5f },
-        focused ? theme.lcdFg.ToImU32(1.0f) : theme.titleFg.ToImU32(1.0f),
+        { std::round(titleX0), std::round(min.y + (h - textSize.y) * 0.5f) },
+        focused ? theme.textMuted.ToImU32(0.95f) : theme.titleFg.ToImU32(0.75f),
         title);
 }
 
@@ -292,6 +259,180 @@ void DrawLedVuBar(
     }
 }
 
+void DrawMiniSpectrum(
+    ImDrawList* draw,
+    ImVec2 min,
+    ImVec2 max,
+    const float* bars,
+    const float* barPeaks,
+    std::size_t sourceBarCount,
+    int displayBars,
+    bool showPeakHold,
+    const Theme& theme,
+    float scale)
+{
+    if (!bars || sourceBarCount == 0 || displayBars <= 0)
+        return;
+
+    const float totalW = max.x - min.x;
+    const float totalH = max.y - min.y;
+    if (totalW <= 8.0f || totalH <= 8.0f)
+        return;
+
+    const float barGap = std::max(2.0f, 2.5f * scale);
+    const float barW = (totalW - barGap * static_cast<float>(displayBars - 1)) / static_cast<float>(displayBars);
+    if (barW < 2.0f)
+        return;
+
+    const int rows = std::clamp(static_cast<int>(totalH / std::max(3.5f, 4.2f * scale)), 6, 16);
+    const float rowGap = std::max(1.0f, 1.4f * scale);
+    const float rowH = (totalH - rowGap * static_cast<float>(rows - 1)) / static_cast<float>(rows);
+
+    for (int i = 0; i < displayBars; ++i)
+    {
+        const std::size_t srcIdx = std::min(
+            sourceBarCount - 1,
+            static_cast<std::size_t>((static_cast<double>(i) * static_cast<double>(sourceBarCount)) / static_cast<double>(displayBars)));
+        const float lvl = std::clamp(bars[srcIdx], 0.0f, 1.0f);
+        const float pk = barPeaks ? std::clamp(barPeaks[srcIdx], 0.0f, 1.0f) : 0.0f;
+
+        const float x0 = min.x + static_cast<float>(i) * (barW + barGap);
+        const float x1 = x0 + barW;
+
+        const int litRows = static_cast<int>(std::round(lvl * static_cast<float>(rows)));
+        const int peakRow = static_cast<int>(std::round(pk * static_cast<float>(rows - 1)));
+
+        for (int r = 0; r < rows; ++r)
+        {
+            const float y1 = max.y - static_cast<float>(r) * (rowH + rowGap);
+            const float y0 = y1 - rowH;
+            const float norm = static_cast<float>(r) / static_cast<float>(std::max(1, rows - 1));
+
+            const bool isLit = r < litRows;
+            const bool isPeak = showPeakHold && pk > 0.03f && r == peakRow;
+
+            ImU32 col = theme.vuOff.ToImU32(0.55f);
+            if (isPeak)
+                col = theme.textHighlight.ToImU32(1.0f);
+            else if (isLit)
+                col = theme.VuColor(norm).ToImU32(1.0f);
+
+            draw->AddRectFilled({ x0, y0 }, { x1, y1 }, col, 0.8f);
+        }
+    }
+}
+
+void DrawSmoothTriangle(
+    ImDrawList* draw,
+    ImVec2 center,
+    float radius,
+    bool pointRight,
+    ImU32 col)
+{
+    const float cx = std::round(center.x);
+    const float cy = std::round(center.y);
+    const float r = std::max(2.5f, radius);
+
+    // Clockwise vertices in Y-down screen coordinates
+    ImVec2 v[3];
+    if (pointRight)
+    {
+        v[0] = { cx - r * 0.62f, cy - r * 0.96f };
+        v[1] = { cx + r * 0.98f, cy };
+        v[2] = { cx - r * 0.62f, cy + r * 0.96f };
+    }
+    else
+    {
+        v[0] = { cx + r * 0.62f, cy - r * 0.96f };
+        v[1] = { cx + r * 0.62f, cy + r * 0.96f };
+        v[2] = { cx - r * 0.98f, cy };
+    }
+
+    // Slightly fillet all 3 corners into a 9-point convex polygon so ImGui's AA fringe
+    // never pinches or stair-steps at small radii on 1080p TVs.
+    const float bevel = std::clamp(r * 0.22f, 0.85f, 2.4f);
+    ImVec2 poly[9];
+    int out = 0;
+    for (int i = 0; i < 3; ++i)
+    {
+        const ImVec2 prev = v[(i + 2) % 3];
+        const ImVec2 curr = v[i];
+        const ImVec2 next = v[(i + 1) % 3];
+
+        const float dx1 = prev.x - curr.x;
+        const float dy1 = prev.y - curr.y;
+        const float len1 = std::max(0.001f, std::hypot(dx1, dy1));
+
+        const float dx2 = next.x - curr.x;
+        const float dy2 = next.y - curr.y;
+        const float len2 = std::max(0.001f, std::hypot(dx2, dy2));
+
+        const float b = std::min(bevel, std::min(len1, len2) * 0.36f);
+        const ImVec2 a{ curr.x + (dx1 / len1) * b, curr.y + (dy1 / len1) * b };
+        const ImVec2 c{ curr.x + (dx2 / len2) * b, curr.y + (dy2 / len2) * b };
+        const ImVec2 mid{
+            0.25f * a.x + 0.50f * curr.x + 0.25f * c.x,
+            0.25f * a.y + 0.50f * curr.y + 0.25f * c.y
+        };
+        poly[out++] = a;
+        poly[out++] = mid;
+        poly[out++] = c;
+    }
+
+    draw->AddConvexPolyFilled(poly, out, col);
+}
+
+void DrawSpeakerIcon(
+    ImDrawList* draw,
+    ImVec2 center,
+    float size,
+    bool muted,
+    float vol01,
+    ImU32 fgCol,
+    ImU32 muteCol)
+{
+    const float cx = std::round(center.x);
+    const float cy = std::round(center.y);
+    const float h = std::max(8.0f, size);
+    const ImU32 col = muted ? muteCol : fgCol;
+
+    // Speaker body + cone
+    const float x0 = cx - h * 0.48f;
+    const float xBody = cx - h * 0.16f;
+    const float xCone = cx + h * 0.16f;
+    const float bodyHalf = h * 0.20f;
+    const float coneHalf = h * 0.44f;
+
+    draw->AddRectFilled({ x0, cy - bodyHalf }, { xBody, cy + bodyHalf }, col, 1.0f);
+    const ImVec2 cone[4] = {
+        { xBody - 0.5f, cy - bodyHalf },
+        { xCone,        cy - coneHalf },
+        { xCone,        cy + coneHalf },
+        { xBody - 0.5f, cy + bodyHalf },
+    };
+    draw->AddConvexPolyFilled(cone, 4, col);
+
+    if (muted || vol01 <= 0.005f)
+    {
+        const float sx0 = xCone + h * 0.12f;
+        const float sx1 = cx + h * 0.52f;
+        const float sy = h * 0.24f;
+        draw->AddLine({ sx0, cy - sy }, { sx1, cy + sy }, muteCol, std::max(1.4f, h * 0.11f));
+        draw->AddLine({ sx0, cy + sy }, { sx1, cy - sy }, muteCol, std::max(1.4f, h * 0.11f));
+    }
+    else
+    {
+        const float waveThick = std::max(1.3f, h * 0.10f);
+        draw->PathArcTo({ xCone, cy }, h * 0.26f, -0.68f, 0.68f, 8);
+        draw->PathStroke(col, 0, waveThick);
+        if (vol01 > 0.48f)
+        {
+            draw->PathArcTo({ xCone, cy }, h * 0.44f, -0.72f, 0.72f, 10);
+            draw->PathStroke(col, 0, waveThick);
+        }
+    }
+}
+
 bool TransportButton(
     const char* id,
     ImVec2 pos,
@@ -379,32 +520,32 @@ bool TransportButton(
         switch (icon)
         {
         case TransportIcon::Play:
-            draw->AddTriangleFilled({ o.x - r * 0.65f, o.y - r }, { o.x - r * 0.65f, o.y + r }, { o.x + r * 0.95f, o.y }, col);
+            DrawSmoothTriangle(draw, o, r, true, col);
             break;
         case TransportIcon::Pause:
-            draw->AddRectFilled({ o.x - r * 0.72f, o.y - r * 0.95f }, { o.x - r * 0.18f, o.y + r * 0.95f }, col);
-            draw->AddRectFilled({ o.x + r * 0.18f, o.y - r * 0.95f }, { o.x + r * 0.72f, o.y + r * 0.95f }, col);
+            draw->AddRectFilled({ o.x - r * 0.72f, o.y - r * 0.95f }, { o.x - r * 0.18f, o.y + r * 0.95f }, col, 1.0f);
+            draw->AddRectFilled({ o.x + r * 0.18f, o.y - r * 0.95f }, { o.x + r * 0.72f, o.y + r * 0.95f }, col, 1.0f);
             break;
         case TransportIcon::Stop:
-            draw->AddRectFilled({ o.x - r * 0.78f, o.y - r * 0.78f }, { o.x + r * 0.78f, o.y + r * 0.78f }, col);
+            draw->AddRectFilled({ o.x - r * 0.78f, o.y - r * 0.78f }, { o.x + r * 0.78f, o.y + r * 0.78f }, col, 1.2f);
             break;
         case TransportIcon::Rewind:
-            draw->AddTriangleFilled({ o.x - r * 0.05f, o.y - r * 0.9f }, { o.x - r * 0.05f, o.y + r * 0.9f }, { o.x - r * 0.95f, o.y }, col);
-            draw->AddTriangleFilled({ o.x + r * 0.95f, o.y - r * 0.9f }, { o.x + r * 0.95f, o.y + r * 0.9f }, { o.x + r * 0.05f, o.y }, col);
+            DrawSmoothTriangle(draw, { o.x - r * 0.42f, o.y }, r * 0.76f, false, col);
+            DrawSmoothTriangle(draw, { o.x + r * 0.42f, o.y }, r * 0.76f, false, col);
             break;
         case TransportIcon::FastForward:
-            draw->AddTriangleFilled({ o.x - r * 0.95f, o.y - r * 0.9f }, { o.x - r * 0.95f, o.y + r * 0.9f }, { o.x - r * 0.05f, o.y }, col);
-            draw->AddTriangleFilled({ o.x + r * 0.05f, o.y - r * 0.9f }, { o.x + r * 0.05f, o.y + r * 0.9f }, { o.x + r * 0.95f, o.y }, col);
+            DrawSmoothTriangle(draw, { o.x - r * 0.42f, o.y }, r * 0.76f, true, col);
+            DrawSmoothTriangle(draw, { o.x + r * 0.42f, o.y }, r * 0.76f, true, col);
             break;
         case TransportIcon::Prev:
-            draw->AddRectFilled({ o.x - r * 0.95f, o.y - r * 0.9f }, { o.x - r * 0.62f, o.y + r * 0.9f }, col);
-            draw->AddTriangleFilled({ o.x + r * 0.12f, o.y - r * 0.9f }, { o.x + r * 0.12f, o.y + r * 0.9f }, { o.x - r * 0.62f, o.y }, col);
-            draw->AddTriangleFilled({ o.x + r * 0.95f, o.y - r * 0.9f }, { o.x + r * 0.95f, o.y + r * 0.9f }, { o.x + r * 0.12f, o.y }, col);
+            draw->AddRectFilled({ o.x - r * 0.95f, o.y - r * 0.88f }, { o.x - r * 0.62f, o.y + r * 0.88f }, col, 0.8f);
+            DrawSmoothTriangle(draw, { o.x - r * 0.18f, o.y }, r * 0.72f, false, col);
+            DrawSmoothTriangle(draw, { o.x + r * 0.56f, o.y }, r * 0.72f, false, col);
             break;
         case TransportIcon::Next:
-            draw->AddTriangleFilled({ o.x - r * 0.95f, o.y - r * 0.9f }, { o.x - r * 0.95f, o.y + r * 0.9f }, { o.x - r * 0.12f, o.y }, col);
-            draw->AddTriangleFilled({ o.x - r * 0.12f, o.y - r * 0.9f }, { o.x - r * 0.12f, o.y + r * 0.9f }, { o.x + r * 0.62f, o.y }, col);
-            draw->AddRectFilled({ o.x + r * 0.62f, o.y - r * 0.9f }, { o.x + r * 0.95f, o.y + r * 0.9f }, col);
+            DrawSmoothTriangle(draw, { o.x - r * 0.56f, o.y }, r * 0.72f, true, col);
+            DrawSmoothTriangle(draw, { o.x + r * 0.18f, o.y }, r * 0.72f, true, col);
+            draw->AddRectFilled({ o.x + r * 0.62f, o.y - r * 0.88f }, { o.x + r * 0.95f, o.y + r * 0.88f }, col, 0.8f);
             break;
         case TransportIcon::Eject:
             draw->AddTriangleFilled({ o.x, o.y - r * 0.92f }, { o.x - r * 0.92f, o.y + r * 0.25f }, { o.x + r * 0.92f, o.y + r * 0.25f }, col);
@@ -482,6 +623,47 @@ bool LedToggleButton(
     return clicked;
 }
 
+void DrawLedStatusPill(
+    ImDrawList* draw,
+    ImVec2 min,
+    ImVec2 max,
+    const char* label,
+    bool active,
+    const Theme& theme,
+    float scale)
+{
+    draw->AddRectFilled(min, max, theme.lcdBg.ToImU32(active ? 0.92f : 0.65f), 3.0f * scale);
+    draw->AddRect(
+        min,
+        max,
+        active ? theme.lcdAccent.ToImU32(0.60f) : theme.bevelLo.ToImU32(0.85f),
+        3.0f * scale,
+        0,
+        1.0f);
+
+    const float h = max.y - min.y;
+    const float cy = (min.y + max.y) * 0.5f;
+    const float dotR = std::max(2.5f, 3.0f * scale);
+    const ImVec2 dotC{ min.x + 9.0f * scale, cy };
+    if (active)
+    {
+        draw->AddCircleFilled(dotC, dotR * 1.65f, theme.lcdFg.ToImU32(0.24f), 12);
+        draw->AddCircleFilled(dotC, dotR, theme.lcdFg.ToImU32(1.0f), 12);
+    }
+    else
+    {
+        draw->AddCircleFilled(dotC, dotR * 0.9f, theme.vuOff.ToImU32(0.95f), 12);
+    }
+
+    const ImVec2 ts = ImGui::CalcTextSize(label);
+    const float textAreaX = min.x + 16.0f * scale;
+    const float textAreaW = std::max(1.0f, (max.x - 4.0f * scale) - textAreaX);
+    draw->AddText(
+        { std::round(textAreaX + (textAreaW - ts.x) * 0.5f), std::round(min.y + (h - ts.y) * 0.5f) },
+        active ? theme.lcdFg.ToImU32(0.98f) : theme.textMuted.ToImU32(0.55f),
+        label);
+}
+
 bool HorizontalRackSlider(
     const char* id,
     ImVec2 pos,
@@ -491,7 +673,8 @@ bool HorizontalRackSlider(
     bool ledFill,
     bool centeredThumb,
     const Theme& theme,
-    float scale)
+    float scale,
+    bool showThumb)
 {
     ImGui::SetCursorScreenPos(pos);
     ImGui::InvisibleButton(id, size);
@@ -511,15 +694,16 @@ bool HorizontalRackSlider(
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 max{ pos.x + size.x, pos.y + size.y };
     const float cy = (pos.y + max.y) * 0.5f;
+    const float halfH = showThumb ? (4.5f * scale) : std::max(5.5f, size.y * 0.34f);
 
     // Recessed slot
-    const ImVec2 slotMin{ pos.x, cy - 4.5f * scale };
-    const ImVec2 slotMax{ max.x, cy + 4.5f * scale };
+    const ImVec2 slotMin{ pos.x, cy - halfH };
+    const ImVec2 slotMax{ max.x, cy + halfH };
     DrawSunkenLcd(draw, slotMin, slotMax, theme, false, scale);
 
     if (ledFill)
     {
-        const int segs = std::max(12, static_cast<int>(size.x / (8.0f * scale)));
+        const int segs = std::max(14, static_cast<int>(size.x / (7.5f * scale)));
         DrawLedVuBar(draw, { slotMin.x + 2.0f, slotMin.y + 2.0f }, { slotMax.x - 2.0f, slotMax.y - 2.0f },
             value01, 0.0f, false, segs, theme);
     }
@@ -535,24 +719,38 @@ bool HorizontalRackSlider(
     }
     else
     {
-        draw->AddRectFilled(
-            { slotMin.x + 2.0f, slotMin.y + 2.0f },
-            { pos.x + value01 * size.x, slotMax.y - 2.0f },
-            theme.lcdAccent.ToImU32(0.75f));
+        const float fillEnd = std::clamp(pos.x + value01 * size.x, slotMin.x + 2.0f, slotMax.x - 2.0f);
+        if (fillEnd > slotMin.x + 2.5f)
+        {
+            draw->AddRectFilledMultiColor(
+                { slotMin.x + 2.0f, slotMin.y + 2.0f },
+                { fillEnd, slotMax.y - 2.0f },
+                theme.lcdFg.ToImU32(0.88f),
+                theme.lcdAccent.ToImU32(1.0f),
+                theme.lcdAccent.ToImU32(0.95f),
+                theme.lcdFg.ToImU32(0.75f));
+            // Crisp glowing playhead tip (pure visual indicator, no draggable thumb!)
+            draw->AddRectFilled(
+                { std::max(slotMin.x + 2.0f, fillEnd - 2.5f * scale), slotMin.y + 1.5f },
+                { fillEnd, slotMax.y - 1.5f },
+                theme.textHighlight.ToImU32(0.95f));
+        }
     }
 
-    // Metallic cyan-accent thumb cap
-    const float thumbW = std::max(14.0f, 18.0f * scale);
-    const float thumbX = std::clamp(pos.x + value01 * size.x - thumbW * 0.5f, pos.x, max.x - thumbW);
-    const ImVec2 tMin{ thumbX, pos.y + 1.0f };
-    const ImVec2 tMax{ thumbX + thumbW, max.y - 1.0f };
-    draw->AddRectFilled(tMin, tMax, theme.btnBg.ToImU32(1.0f), 2.0f * scale);
-    draw->AddRect(tMin, tMax, theme.bevelHi.ToImU32(0.95f), 2.0f * scale, 0, 1.0f);
-    draw->AddRectFilled(
-        { tMin.x + 4.0f * scale, cy - 2.5f * scale },
-        { tMax.x - 4.0f * scale, cy + 2.5f * scale },
-        theme.lcdAccent.ToImU32(1.0f),
-        1.0f);
+    if (showThumb)
+    {
+        const float thumbW = std::max(14.0f, 18.0f * scale);
+        const float thumbX = std::clamp(pos.x + value01 * size.x - thumbW * 0.5f, pos.x, max.x - thumbW);
+        const ImVec2 tMin{ thumbX, pos.y + 1.0f };
+        const ImVec2 tMax{ thumbX + thumbW, max.y - 1.0f };
+        draw->AddRectFilled(tMin, tMax, theme.btnBg.ToImU32(1.0f), 2.0f * scale);
+        draw->AddRect(tMin, tMax, theme.bevelHi.ToImU32(0.95f), 2.0f * scale, 0, 1.0f);
+        draw->AddRectFilled(
+            { tMin.x + 4.0f * scale, cy - 2.5f * scale },
+            { tMax.x - 4.0f * scale, cy + 2.5f * scale },
+            theme.lcdAccent.ToImU32(1.0f),
+            1.0f);
+    }
 
     return changed;
 }

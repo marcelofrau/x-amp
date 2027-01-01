@@ -2,6 +2,10 @@ set(XAMP_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
 set(XAMP_FFMPEG_DIR "${CMAKE_SOURCE_DIR}/packages/FFmpegInteropX.UWP.FFmpeg.8.1.2")
 set(XAMP_FFMPEG_INC "${XAMP_FFMPEG_DIR}/include")
 set(XAMP_FFMPEG_X64 "${XAMP_FFMPEG_DIR}/runtimes/win-x64/native")
+set(XAMP_XFILES_PACKAGE_FAMILY "XFiles.Xbox_jgz7qwhvc5jpc" CACHE STRING "Trusted X-Files package family for app import")
+if(NOT XAMP_XFILES_PACKAGE_FAMILY MATCHES "^[A-Za-z0-9.-]+_[A-Za-z0-9]+$")
+    message(FATAL_ERROR "XAMP_XFILES_PACKAGE_FAMILY must be a package family name")
+endif()
 
 if(NOT EXISTS "${XAMP_FFMPEG_INC}/libavformat/avformat.h")
     message(FATAL_ERROR "FFmpeg UWP 8.1.2 not found at ${XAMP_FFMPEG_DIR}. Run pwsh ./scripts/fetch-ffmpeg.ps1 first.")
@@ -50,24 +54,37 @@ add_executable(X-Amp WIN32
     Core/GamepadLogic.cpp
     Core/GamepadLogic.h
     Core/LogRotation.h
+    Core/PerfMetrics.cpp
+    Core/PerfMetrics.h
     Core/Playlist.cpp
     Core/Playlist.h
+    Core/ProbeHelpers.h
+    Core/Subtitles.cpp
+    Core/Subtitles.h
     Core/Synth/DemoSynth.cpp
     Core/Synth/DemoSynth.h
     Core/Version.h
+    Core/WinampSkin.cpp
+    Core/WinampSkin.h
     Platform/D3D12Renderer.cpp
     Platform/D3D12Renderer.h
     Platform/GamepadInput.cpp
     Platform/GamepadInput.h
     Platform/Logger.cpp
     Platform/Logger.h
+    Platform/ProbeServer.cpp
+    Platform/ProbeServer.h
     Platform/Win32FileSystem.cpp
     Platform/Win32FileSystem.h
+    Platform/XFilesImport.cpp
+    Platform/XFilesImport.h
     UI/GamepadGlyphs.cpp
     UI/GamepadGlyphs.h
     UI/M0DebugOverlay.cpp
     UI/M0DebugOverlay.h
     UI/PlayerUi.cpp
+    UI/PlayerUi.WinampSkin.cpp
+    UI/PlayerUi.XFilesImport.cpp
     UI/PlayerUi.h
     UI/Theme.cpp
     UI/Theme.h
@@ -100,6 +117,8 @@ set(font_assets
     "Assets/fonts/OFL.txt"
 )
 
+file(GLOB skin_assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "Assets/skins/*.wsz")
+
 set(ffmpeg_dlls
     "${XAMP_FFMPEG_X64}/avcodec-62.dll"
     "${XAMP_FFMPEG_X64}/avformat-62.dll"
@@ -108,7 +127,7 @@ set(ffmpeg_dlls
     "${XAMP_FFMPEG_X64}/swscale-9.dll"
 )
 
-target_sources(X-Amp PRIVATE ${visual_assets} ${font_assets} ${ffmpeg_dlls})
+target_sources(X-Amp PRIVATE ${visual_assets} ${font_assets} ${skin_assets} ${ffmpeg_dlls})
 set_source_files_properties(${visual_assets} PROPERTIES
     VS_DEPLOYMENT_CONTENT 1
     VS_DEPLOYMENT_LOCATION "Assets"
@@ -116,6 +135,10 @@ set_source_files_properties(${visual_assets} PROPERTIES
 set_source_files_properties(${font_assets} PROPERTIES
     VS_DEPLOYMENT_CONTENT 1
     VS_DEPLOYMENT_LOCATION "Assets/fonts"
+)
+set_source_files_properties(${skin_assets} PROPERTIES
+    VS_DEPLOYMENT_CONTENT 1
+    VS_DEPLOYMENT_LOCATION "Assets/skins"
 )
 foreach(dll IN LISTS ffmpeg_dlls)
     get_filename_component(dll_name "${dll}" NAME)
@@ -127,6 +150,7 @@ endforeach()
 
 target_compile_features(X-Amp PRIVATE cxx_std_20)
 target_compile_definitions(X-Amp PRIVATE
+    XAMP_XFILES_PACKAGE_FAMILY="${XAMP_XFILES_PACKAGE_FAMILY}"
     _WIN32_WINNT=0x0A00
     _CRT_SECURE_NO_WARNINGS
     NOMINMAX
@@ -148,6 +172,7 @@ target_link_libraries(X-Amp PRIVATE
     d3d12
     d3dcompiler
     dxgi
+    ws2_32
     xaudio2
     windowsapp
 )

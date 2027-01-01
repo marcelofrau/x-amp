@@ -1,4 +1,5 @@
 #include "GamepadGlyphs.h"
+#include "WinampWidgets.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -263,6 +264,131 @@ float DrawXboxGlyph(
     return height;
 }
 
+float DrawLegendActionIcon(
+    ImDrawList* draw,
+    ImVec2 pos,
+    float height,
+    LegendActionIcon icon,
+    const Theme& theme)
+{
+    const float cy = pos.y + height * 0.5f;
+    const float r = height * 0.34f;
+    const ImU32 fg = theme.textPrimary.ToImU32(0.95f);
+    const ImU32 accent = theme.lcdFg.ToImU32(0.95f);
+
+    switch (icon)
+    {
+    case LegendActionIcon::PlayPause:
+    {
+        // Crisp filleted Play triangle + Pause bars
+        const float x0 = pos.x;
+        Widgets::DrawSmoothTriangle(draw, { x0 + r * 0.65f, cy }, r * 0.98f, true, accent);
+        const float px = x0 + r * 1.95f;
+        const float bw = std::max(2.0f, r * 0.42f);
+        draw->AddRectFilled({ px, cy - r * 0.92f }, { px + bw, cy + r * 0.92f }, fg, 0.8f);
+        draw->AddRectFilled({ px + bw * 1.65f, cy - r * 0.92f }, { px + bw * 2.65f, cy + r * 0.92f }, fg, 0.8f);
+        return (px + bw * 2.65f) - x0;
+    }
+    case LegendActionIcon::Stop:
+    {
+        const float s = r * 1.55f;
+        draw->AddRectFilled({ pos.x, cy - s * 0.5f }, { pos.x + s, cy + s * 0.5f }, fg, 1.2f);
+        return s;
+    }
+    case LegendActionIcon::Prev:
+    {
+        // |<
+        const float bw = std::max(2.0f, r * 0.34f);
+        const float tr = r * 0.82f;
+        float x = pos.x;
+        draw->AddRectFilled({ x, cy - r * 0.88f }, { x + bw, cy + r * 0.88f }, fg, 0.8f);
+        x += bw + tr * 0.98f;
+        Widgets::DrawSmoothTriangle(draw, { x, cy }, tr, false, fg);
+        return (x + tr * 0.85f) - pos.x;
+    }
+    case LegendActionIcon::Next:
+    {
+        // >|
+        const float bw = std::max(2.0f, r * 0.34f);
+        const float tr = r * 0.82f;
+        float x = pos.x + tr * 0.85f;
+        Widgets::DrawSmoothTriangle(draw, { x, cy }, tr, true, fg);
+        x += tr * 0.98f;
+        draw->AddRectFilled({ x, cy - r * 0.88f }, { x + bw, cy + r * 0.88f }, fg, 0.8f);
+        return (x + bw) - pos.x;
+    }
+    case LegendActionIcon::PrevNext:
+    {
+        // |<<  >>|
+        const float bw = std::max(2.0f, r * 0.34f);
+        const float tr = r * 0.78f;
+        float x = pos.x;
+        draw->AddRectFilled({ x, cy - r * 0.88f }, { x + bw, cy + r * 0.88f }, fg, 0.8f);
+        x += bw + tr * 0.95f;
+        Widgets::DrawSmoothTriangle(draw, { x, cy }, tr, false, fg);
+        x += tr * 1.95f;
+        Widgets::DrawSmoothTriangle(draw, { x, cy }, tr, true, fg);
+        x += tr * 0.98f;
+        draw->AddRectFilled({ x, cy - r * 0.88f }, { x + bw, cy + r * 0.88f }, fg, 0.8f);
+        return (x + bw) - pos.x;
+    }
+    case LegendActionIcon::RewFF:
+    {
+        // <<  >>
+        const float tr = r * 0.72f;
+        float x = pos.x + tr * 0.85f;
+        Widgets::DrawSmoothTriangle(draw, { x, cy }, tr, false, fg);
+        x += tr * 1.25f;
+        Widgets::DrawSmoothTriangle(draw, { x, cy }, tr, false, fg);
+        x += tr * 2.05f;
+        Widgets::DrawSmoothTriangle(draw, { x, cy }, tr, true, fg);
+        x += tr * 1.25f;
+        Widgets::DrawSmoothTriangle(draw, { x, cy }, tr, true, fg);
+        return (x + tr * 0.95f) - pos.x;
+    }
+    case LegendActionIcon::Visualizer:
+    {
+        // 4 crisp vertical spectrum bars
+        const float bw = std::max(2.2f, r * 0.42f);
+        const float gap = std::max(1.8f, r * 0.28f);
+        constexpr float kHeights[4] = { 0.55f, 1.0f, 0.72f, 0.42f };
+        const float base = cy + r;
+        float x = pos.x;
+        for (int i = 0; i < 4; ++i)
+        {
+            const float bh = r * 2.0f * kHeights[i];
+            draw->AddRectFilled({ x, base - bh }, { x + bw, base }, i == 1 ? accent : fg, 0.8f);
+            x += bw + gap;
+        }
+        return (x - gap) - pos.x;
+    }
+    case LegendActionIcon::Fullscreen:
+    {
+        // 4 crisp expand corners
+        const float w = r * 2.3f;
+        const float h = r * 1.75f;
+        const float x0 = pos.x;
+        const float y0 = cy - h * 0.5f;
+        const float x1 = x0 + w;
+        const float y1 = y0 + h;
+        const float c = r * 0.65f;
+        const float t = std::max(1.6f, height * 0.08f);
+        draw->AddLine({ x0, y0 }, { x0 + c, y0 }, fg, t);
+        draw->AddLine({ x0, y0 }, { x0, y0 + c }, fg, t);
+        draw->AddLine({ x1 - c, y0 }, { x1, y0 }, fg, t);
+        draw->AddLine({ x1, y0 }, { x1, y0 + c }, fg, t);
+        draw->AddLine({ x0, y1 }, { x0 + c, y1 }, fg, t);
+        draw->AddLine({ x0, y1 - c }, { x0, y1 }, fg, t);
+        draw->AddLine({ x1 - c, y1 }, { x1, y1 }, fg, t);
+        draw->AddLine({ x1, y1 - c }, { x1, y1 }, fg, t);
+        return w;
+    }
+    case LegendActionIcon::None:
+        break;
+    }
+    return 0.0f;
+}
+
 void DrawGamepadLegendBar(
     ImDrawList* draw,
     ImVec2 min,
@@ -304,15 +430,26 @@ void DrawGamepadLegendBar(
     float x = min.x + 18.0f * scale;
     for (const LegendHint& hint : hints)
     {
-        const ImVec2 ts = ImGui::CalcTextSize(hint.label);
-        const float estW = glyphH * 1.4f + ts.x + 22.0f * scale;
+        const bool hasLabel = (hint.label != nullptr && *hint.label != '\0');
+        const ImVec2 ts = hasLabel ? ImGui::CalcTextSize(hint.label) : ImVec2{ 0.0f, 0.0f };
+        const float iconEst = (hint.icon != LegendActionIcon::None) ? (glyphH * 1.5f) : 0.0f;
+        const float estW = glyphH * 1.4f + iconEst + ts.x + 22.0f * scale;
         if (x + estW > rightLimit)
             break;
 
         const float gw = DrawXboxGlyph(draw, { x, glyphY }, glyphH, hint.glyph, theme);
         x += gw + 7.0f * scale;
-        draw->AddText({ std::round(x), textY }, theme.textPrimary.ToImU32(0.95f), hint.label);
-        x += ts.x + 18.0f * scale;
+        if (hint.icon != LegendActionIcon::None)
+        {
+            const float iw = DrawLegendActionIcon(draw, { x, glyphY }, glyphH, hint.icon, theme);
+            x += iw + (hasLabel ? 6.0f * scale : 0.0f);
+        }
+        if (hasLabel)
+        {
+            draw->AddText({ std::round(x), textY }, theme.textPrimary.ToImU32(0.95f), hint.label);
+            x += ts.x;
+        }
+        x += 20.0f * scale;
     }
 }
 }

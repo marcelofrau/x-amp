@@ -63,6 +63,34 @@ void DrawLedVuBar(
     int segments,
     const Theme& theme);
 
+void DrawMiniSpectrum(
+    ImDrawList* draw,
+    ImVec2 min,
+    ImVec2 max,
+    const float* bars,
+    const float* barPeaks,
+    std::size_t sourceBarCount,
+    int displayBars,
+    bool showPeakHold,
+    const Theme& theme,
+    float scale);
+
+void DrawSmoothTriangle(
+    ImDrawList* draw,
+    ImVec2 center,
+    float radius,
+    bool pointRight,
+    ImU32 col);
+
+void DrawSpeakerIcon(
+    ImDrawList* draw,
+    ImVec2 center,
+    float size,
+    bool muted,
+    float vol01,
+    ImU32 fgCol,
+    ImU32 muteCol);
+
 bool TransportButton(
     const char* id,
     ImVec2 pos,
@@ -83,6 +111,15 @@ bool LedToggleButton(
     float scale,
     float pressDepth = 0.0f);
 
+void DrawLedStatusPill(
+    ImDrawList* draw,
+    ImVec2 min,
+    ImVec2 max,
+    const char* label,
+    bool active,
+    const Theme& theme,
+    float scale);
+
 bool HorizontalRackSlider(
     const char* id,
     ImVec2 pos,
@@ -92,7 +129,8 @@ bool HorizontalRackSlider(
     bool ledFill,
     bool centeredThumb,
     const Theme& theme,
-    float scale);
+    float scale,
+    bool showThumb = false);
 
 bool VerticalEqFader(
     const char* id,

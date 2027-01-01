@@ -31,10 +31,24 @@ enum class XboxGlyph
     Menu,
 };
 
+enum class LegendActionIcon
+{
+    None,
+    PlayPause,
+    Stop,
+    Prev,
+    Next,
+    PrevNext,
+    RewFF,
+    Visualizer,
+    Fullscreen,
+};
+
 struct LegendHint
 {
     XboxGlyph glyph;
-    const char* label;
+    const char* label = nullptr;
+    LegendActionIcon icon = LegendActionIcon::None;
 };
 
 // Draws a single vector Xbox controller button glyph and returns its width.
@@ -43,6 +57,14 @@ float DrawXboxGlyph(
     ImVec2 pos,
     float height,
     XboxGlyph glyph,
+    const Theme& theme);
+
+// Draws a vector playback/action icon for legend bars and returns its width.
+float DrawLegendActionIcon(
+    ImDrawList* draw,
+    ImVec2 pos,
+    float height,
+    LegendActionIcon icon,
     const Theme& theme);
 
 // Draws the full bottom console-style gamepad legend bar with vector Xbox glyphs.

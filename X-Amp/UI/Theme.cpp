@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace XAmp::UI
 {
@@ -132,6 +133,181 @@ std::span<const Theme> AllThemes() noexcept
 const Theme& ThemeByIndex(std::size_t idx) noexcept
 {
     return kThemes[idx % kThemes.size()];
+}
+
+namespace
+{
+float SrgbChannelToLinear(std::uint8_t c) noexcept
+{
+    const float v = static_cast<float>(c) / 255.0f;
+    return (v <= 0.03928f) ? (v / 12.92f) : std::pow((v + 0.055f) / 1.055f, 2.4f);
+}
+
+float RelativeLuminance(Rgb c) noexcept
+{
+    return 0.2126f * SrgbChannelToLinear(c.r) +
+        0.7152f * SrgbChannelToLinear(c.g) +
+        0.0722f * SrgbChannelToLinear(c.b);
+}
+
+float ContrastRatio(Rgb a, Rgb b) noexcept
+{
+    const float la = RelativeLuminance(a);
+    const float lb = RelativeLuminance(b);
+    const float hi = std::max(la, lb);
+    const float lo = std::min(la, lb);
+    return (hi + 0.05f) / (lo + 0.05f);
+}
+
+// Preserves the skin's original color whenever it already meets minRatio; otherwise
+// blends smoothly toward white or black (whichever yields higher contrast against bg).
+Rgb EnsureContrast(Rgb fg, Rgb bg, float minRatio) noexcept
+{
+    if (ContrastRatio(fg, bg) >= minRatio)
+        return fg;
+
+    const Rgb white{ 255, 255, 255 };
+    const Rgb black{ 0, 0, 0 };
+    const Rgb target = (ContrastRatio(white, bg) >= ContrastRatio(black, bg)) ? white : black;
+
+    float lo = 0.0f;
+    float hi = 1.0f;
+    Rgb best = target;
+    for (int iter = 0; iter < 10; ++iter)
+    {
+        const float mid = (lo + hi) * 0.5f;
+        const Rgb cand = Rgb::Lerp(fg, target, mid);
+        if (ContrastRatio(cand, bg) >= minRatio)
+        {
+            best = cand;
+            hi = mid;
+        }
+        else
+        {
+            lo = mid;
+        }
+    }
+    return best;
+}
+} // namespace
+
+Theme ThemeFromWinampSkin(const Core::WinampSkin& skin, const char* namePtr) noexcept
+{
+    auto toRgb = [](Core::SkinRgb c) noexcept -> Rgb { return { c.r, c.g, c.b }; };
+    const Core::SkinPalette& p = skin.palette;
+
+    Theme t = kThemes[0];
+    t.name = namePtr ? namePtr : "Winamp Skin";
+    t.shortTag = "WSZ";
+
+    t.bgOuter = toRgb(p.bgOuter);
+    t.chassisBg = toRgb(p.chassisBg);
+    t.chassisAlt = toRgb(p.chassisAlt);
+    t.bevelHi = toRgb(p.bevelHi);
+    t.bevelLo = toRgb(p.bevelLo);
+
+    t.titleBg = toRgb(p.titleBg);
+    t.titleFg = toRgb(p.titleFg);
+    t.titleStripe = toRgb(p.bevelHi).Scale(0.75f);
+
+    t.btnBg = toRgb(p.btnBg);
+    t.btnFg = toRgb(p.btnFg);
+    t.btnActiveBg = toRgb(p.btnActiveBg);
+    t.btnActiveFg = toRgb(p.btnActiveFg);
+
+    t.textPrimary = toRgb(p.textPrimary);
+    t.textMuted = toRgb(p.textMuted);
+    t.textHighlight = toRgb(p.textHighlight);
+
+    t.lcdBg = toRgb(p.lcdBg);
+
+    if (p.hasVisColor)
+    {
+        t.lcdBg = toRgb(p.visColors[0]);
+        t.lcdGrid = toRgb(p.visColors[1]);
+        // Winamp viscolor.txt spectrum ramp is top (2) -> bottom (17).
+        t.vuLow = toRgb(p.visColors[16]);
+        t.vuMid = toRgb(p.visColors[10]);
+        t.vuHigh = toRgb(p.visColors[5]);
+        t.vuPeak = toRgb(p.visColors[23]);
+        t.vuOff = Rgb::Lerp(t.lcdBg, t.lcdGrid, 0.45f);
+
+        t.lcdFg = toRgb(p.visColors[14]);
+        t.lcdFgDim = Rgb::Lerp(t.lcdBg, t.lcdFg, 0.28f);
+        t.lcdAccent = toRgb(p.visColors[6]);
+
+        t.scopeL = toRgb(p.visColors[18]);
+        t.scopeR = toRgb(p.visColors[20]);
+        t.trackerNote = toRgb(p.visColors[18]);
+        t.trackerInst = toRgb(p.visColors[10]);
+        t.trackerVol = toRgb(p.visColors[6]);
+        t.trackerRowHi = Rgb::Lerp(t.lcdBg, t.chassisBg, 0.45f);
+    }
+
+    if (p.hasPledit)
+    {
+        t.selBg = toRgb(p.plSelectedBg);
+        t.selFg = toRgb(p.plCurrent);
+        t.playingFg = toRgb(p.plCurrent);
+        t.pillPrimaryBg = toRgb(p.plSelectedBg);
+        t.pillPrimaryFg = toRgb(p.plCurrent);
+        t.pillSecondaryBg = t.btnBg;
+        t.pillSecondaryFg = toRgb(p.plNormal);
+        if (!p.hasVisColor)
+        {
+            t.lcdFg = toRgb(p.plNormal);
+            t.lcdAccent = toRgb(p.plCurrent);
+            t.lcdFgDim = Rgb::Lerp(t.lcdBg, t.lcdFg, 0.28f);
+        }
+    }
+    else
+    {
+        t.selBg = t.btnActiveBg;
+        t.selFg = t.textHighlight;
+        t.playingFg = t.lcdFg;
+        t.pillPrimaryBg = t.btnActiveBg;
+        t.pillPrimaryFg = t.textHighlight;
+        t.pillSecondaryBg = t.btnBg;
+        t.pillSecondaryFg = t.textPrimary;
+    }
+
+    // Guarantee WCAG readability across all 30+ skins (light, dark, monochrome, neon)
+    // for menus, modals, playlist rows, and visualizers without losing the skin's hue.
+    const Rgb plBg = p.hasPledit ? toRgb(p.plNormalBg) : t.lcdBg;
+
+    t.textPrimary = EnsureContrast(t.textPrimary, t.chassisBg, 5.5f);
+    t.textMuted = EnsureContrast(t.textMuted, t.chassisBg, 3.8f);
+    t.textHighlight = EnsureContrast(t.textHighlight, t.chassisBg, 7.0f);
+    t.titleFg = EnsureContrast(t.titleFg, t.titleBg, 5.0f);
+    t.btnFg = EnsureContrast(t.btnFg, t.btnBg, 4.5f);
+    t.btnActiveFg = EnsureContrast(t.btnActiveFg, t.btnActiveBg, 4.5f);
+
+    if (ContrastRatio(t.selBg, t.chassisBg) < 1.35f)
+        t.selBg = EnsureContrast(t.selBg, t.chassisBg, 1.8f);
+    t.selFg = EnsureContrast(t.selFg, t.selBg, 5.5f);
+    t.playingFg = EnsureContrast(t.playingFg, plBg, 5.0f);
+    t.pillPrimaryFg = EnsureContrast(t.pillPrimaryFg, t.pillPrimaryBg, 5.0f);
+    t.pillSecondaryFg = EnsureContrast(t.pillSecondaryFg, t.pillSecondaryBg, 4.5f);
+
+    // LCD text & playlist normal text must be crisp on both lcdBg and plBg.
+    t.lcdFg = EnsureContrast(t.lcdFg, t.lcdBg, 5.5f);
+    t.lcdFg = EnsureContrast(t.lcdFg, plBg, 5.0f);
+    t.lcdFgDim = Rgb::Lerp(t.lcdBg, t.lcdFg, 0.30f);
+    t.lcdAccent = EnsureContrast(t.lcdAccent, t.lcdBg, 4.8f);
+    t.lcdAccent = EnsureContrast(t.lcdAccent, t.chassisBg, 4.2f);
+
+    // Visualizers (FFT, VU, Scope, Waterfall, AdTracker) must pop clearly against lcdBg.
+    t.vuLow = EnsureContrast(t.vuLow, t.lcdBg, 4.0f);
+    t.vuMid = EnsureContrast(t.vuMid, t.lcdBg, 4.8f);
+    t.vuHigh = EnsureContrast(t.vuHigh, t.lcdBg, 5.5f);
+    t.vuPeak = EnsureContrast(t.vuPeak, t.lcdBg, 6.5f);
+    t.scopeL = EnsureContrast(t.scopeL, t.lcdBg, 5.5f);
+    t.scopeR = EnsureContrast(t.scopeR, t.lcdBg, 4.8f);
+    t.trackerNote = EnsureContrast(t.trackerNote, t.lcdBg, 5.0f);
+    t.trackerInst = EnsureContrast(t.trackerInst, t.lcdBg, 4.5f);
+    t.trackerVol = EnsureContrast(t.trackerVol, t.lcdBg, 4.5f);
+
+    return t;
 }
 
 void ApplyThemeToImGui(const Theme& theme, float uiScale)

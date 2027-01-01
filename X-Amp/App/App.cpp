@@ -1,9 +1,13 @@
 #include "Audio/AudioEngine.h"
 #include "Core/Formats.h"
+#include "Core/PerfMetrics.h"
+#include "Core/ProbeHelpers.h"
 #include "Core/Version.h"
 #include "Platform/D3D12Renderer.h"
 #include "Platform/GamepadInput.h"
 #include "Platform/Logger.h"
+#include "Platform/ProbeServer.h"
+#include "Platform/Win32FileSystem.h"
 #include "UI/PlayerUi.h"
 
 #include <imgui.h>
@@ -15,6 +19,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Display.h>
 #include <winrt/Windows.Storage.h>
+#include <winrt/Windows.System.Display.h>
 #include <winrt/Windows.System.Profile.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
@@ -25,10 +30,15 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -125,10 +135,15 @@ public:
 
         window.VisibilityChanged([this](auto&&, const UI::VisibilityChangedEventArgs& args) {
             m_visible = args.Visible();
-            if (!m_visible)
+            if (m_visible)
+            {
+                AcquireDisplayKeepAwake();
+            }
+            else
             {
                 m_gamepad.ClearHeld();
                 m_heldKeys.clear();
+                ReleaseDisplayKeepAwake();
             }
             Platform::Logger::Info("app", m_visible ? "window visible" : "window hidden");
         });
@@ -236,6 +251,15 @@ public:
 
             stage = "initialize audio";
             m_audio.Start();
+            try
+            {
+                const auto skinsDir = std::filesystem::path(
+                    ApplicationModel::Package::Current().InstalledLocation().Path().c_str()) / "Assets" / "skins";
+                m_playerUi.SetPackagedSkinsDir(skinsDir.string());
+            }
+            catch (...)
+            {
+            }
             m_playerUi.Initialize();
 
             stage = "initialize d3d12";
@@ -246,10 +270,19 @@ public:
 
             m_renderer.Initialize(m_window, width, height);
             ApplyActiveTheme();
+            (void)m_playerUi.ConsumeSkinAtlasDirty();
+            SyncActiveSkinAtlas();
 
             stage = "initialize gamepad";
             m_gamepad.Initialize();
             LogDisplayInfo(width, height);
+
+            stage = "initialize probe";
+            m_startTime = std::chrono::steady_clock::now();
+            m_lastPerfHeartbeat = m_startTime;
+            AcquireDisplayKeepAwake();
+            LogSystemResources();
+            StartProbeServer();
 
             m_lastFrame = std::chrono::steady_clock::now();
             bool firstFrameLogged = false;
@@ -474,6 +507,25 @@ private:
         io.FontDefault = io.Fonts->AddFontDefault();
     }
 
+    void SyncActiveSkinAtlas()
+    {
+        if (!m_renderer.IsInitialized())
+            return;
+        if (const auto* skin = m_playerUi.ActiveWinampSkin(); skin && skin->IsValid())
+        {
+            const auto texId = m_renderer.UpdateSkinAtlas(
+                skin->atlasRgba.data(),
+                skin->atlasWidth,
+                skin->atlasHeight);
+            m_playerUi.SetSkinAtlasTextureId(texId);
+        }
+        else
+        {
+            m_renderer.ClearSkinAtlas();
+            m_playerUi.SetSkinAtlasTextureId(0);
+        }
+    }
+
     void ApplyActiveTheme()
     {
         const auto& theme = m_playerUi.ActiveTheme();
@@ -510,6 +562,7 @@ private:
         RebuildFonts(m_uiScale);
         m_renderer.Initialize(m_window, width, height);
         ApplyActiveTheme();
+        SyncActiveSkinAtlas();
     }
 
     void UpdatePointer(const UI::PointerEventArgs& args)
@@ -533,11 +586,441 @@ private:
         return out;
     }
 
+    std::string BuildStatusJsonForProbe() const
+    {
+        const auto snap = m_audio.Snapshot();
+        const auto ui = m_playerUi.SnapshotProbeUiState();
+        const auto& perf = XAmp::Core::PerfMetrics::Global();
+        const auto rates = perf.SnapshotRates();
+        const auto stream = perf.StreamInfoSnapshot();
+        const auto& mode = perf.Mode();
+
+        std::uint64_t memUsed = 0;
+        std::uint64_t memLimit = 0;
+        try
+        {
+            memUsed = System::MemoryManager::AppMemoryUsage();
+            memLimit = System::MemoryManager::AppMemoryUsageLimit();
+        }
+        catch (...)
+        {
+        }
+
+        const auto uptimeMs = static_cast<unsigned long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - m_startTime).count());
+
+        const char* stateStr = "stopped";
+        switch (snap.state)
+        {
+        case Audio::PlaybackState::Playing: stateStr = "playing"; break;
+        case Audio::PlaybackState::Paused:  stateStr = "paused"; break;
+        case Audio::PlaybackState::Stopped: stateStr = "stopped"; break;
+        case Audio::PlaybackState::Error:   stateStr = "error"; break;
+        }
+
+#if defined(_DEBUG)
+        const char* buildCfg = "Debug";
+#else
+        const char* buildCfg = "Release";
+#endif
+
+        char buf[1024]{};
+        std::ostringstream oss;
+
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "{\"host\":{\"app\":\"%s\",\"version\":\"%s\",\"config\":\"%s\",\"device_family\":\"%s\","
+            "\"port\":%u,\"uptime_ms\":%llu,\"mem_used_mb\":%.1f,\"mem_limit_mb\":%.1f,"
+            "\"adapter\":\"%s\",\"feature_level\":\"%s\",\"backbuffer_w\":%u,\"backbuffer_h\":%u,"
+            "\"ui_scale\":%.3f,\"local_folder\":\"%s\"},",
+            XAmp::Core::JsonEscape(XAmp::Core::kAppName).c_str(),
+            XAmp::Core::JsonEscape(XAmp::Core::kAppVersionString).c_str(),
+            buildCfg,
+            XAmp::Core::JsonEscape(m_deviceFamily).c_str(),
+            static_cast<unsigned>(m_probeServer.BoundPort()),
+            uptimeMs,
+            static_cast<double>(memUsed) / (1024.0 * 1024.0),
+            static_cast<double>(memLimit) / (1024.0 * 1024.0),
+            XAmp::Core::JsonEscape(m_renderer.AdapterName()).c_str(),
+            XAmp::Core::JsonEscape(m_renderer.FeatureLevelName()).c_str(),
+            m_renderer.Width(),
+            m_renderer.Height(),
+            static_cast<double>(m_uiScale),
+            XAmp::Core::JsonEscape(Platform::Logger::LocalFolderPath().string()).c_str());
+        oss << buf;
+
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "\"playback\":{\"state\":\"%s\",\"is_demo\":%s,\"has_video\":%s,"
+            "\"title\":\"%s\",\"artist\":\"%s\",\"path\":\"%s\","
+            "\"codec\":\"%s\",\"video_codec\":\"%s\",\"sample_rate\":%u,\"bitrate_kbps\":%u,\"channels\":%u,"
+            "\"video_width\":%u,\"video_height\":%u,\"position_sec\":%.3f,\"duration_sec\":%.3f,"
+            "\"audio_track_count\":%zu,\"active_audio_stream\":%d,"
+            "\"subtitle_track_count\":%zu,\"active_subtitle_stream\":%d,"
+            "\"active_external_subtitle\":\"%s\",\"active_subtitle_text\":\"%s\",\"error\":\"%s\"},",
+            stateStr,
+            snap.isDemo ? "true" : "false",
+            snap.hasVideo ? "true" : "false",
+            XAmp::Core::JsonEscape(snap.title).c_str(),
+            XAmp::Core::JsonEscape(snap.artist).c_str(),
+            XAmp::Core::JsonEscape(snap.path).c_str(),
+            XAmp::Core::JsonEscape(snap.codec).c_str(),
+            XAmp::Core::JsonEscape(snap.videoCodec).c_str(),
+            snap.sampleRate,
+            snap.bitrateKbps,
+            snap.channels,
+            snap.videoWidth,
+            snap.videoHeight,
+            snap.positionSec,
+            snap.durationSec,
+            snap.audioTracks.size(),
+            snap.activeAudioStreamIndex,
+            snap.subtitleTracks.size(),
+            snap.activeSubtitleStreamIndex,
+            XAmp::Core::JsonEscape(snap.activeExternalSubtitlePath).c_str(),
+            XAmp::Core::JsonEscape(snap.activeSubtitleText).c_str(),
+            XAmp::Core::JsonEscape(snap.errorMessage).c_str());
+        oss << buf;
+
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "\"ui\":{\"fullscreen\":%s,\"prefer_video\":%s,\"vis_mode\":%u,\"theme_idx\":%u,"
+            "\"modal\":%u,\"playlist_count\":%zu,\"current_track_index\":%d},",
+            ui.fullscreen ? "true" : "false",
+            ui.preferVideo ? "true" : "false",
+            static_cast<unsigned>(ui.visMode),
+            static_cast<unsigned>(ui.themeIdx),
+            static_cast<unsigned>(ui.modalKind),
+            ui.playlistCount,
+            ui.currentTrackIndex);
+        oss << buf;
+
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "\"stream\":{\"codec\":\"%s\",\"src_pix_fmt\":\"%s\","
+            "\"color_space\":\"%s\",\"color_primaries\":\"%s\",\"color_trc\":\"%s\",\"color_range\":\"%s\","
+            "\"has_dovi\":%s,\"is_hdr_pq\":%s,"
+            "\"src_width\":%d,\"src_height\":%d,"
+            "\"out_width\":%d,\"out_height\":%d,\"stream_fps\":%.3f,\"thread_count\":%d,\"thread_type\":%d,"
+            "\"hwaccel_active\":\"%s\",\"hwaccel_available\":\"%s\"},",
+            XAmp::Core::JsonEscape(stream.codec).c_str(),
+            XAmp::Core::JsonEscape(stream.srcPixFmt).c_str(),
+            XAmp::Core::JsonEscape(stream.colorSpace).c_str(),
+            XAmp::Core::JsonEscape(stream.colorPrimaries).c_str(),
+            XAmp::Core::JsonEscape(stream.colorTrc).c_str(),
+            XAmp::Core::JsonEscape(stream.colorRange).c_str(),
+            stream.hasDolbyVision ? "true" : "false",
+            stream.isHdrPq ? "true" : "false",
+            stream.srcWidth,
+            stream.srcHeight,
+            stream.outWidth,
+            stream.outHeight,
+            stream.streamFps,
+            stream.threadCount,
+            stream.threadType,
+            XAmp::Core::JsonEscape(stream.hwAccelActive).c_str(),
+            XAmp::Core::JsonEscape(stream.hwAccelAvailable).c_str());
+        oss << buf;
+
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "\"rates\":{\"ui_fps\":%.2f,\"video_decode_fps\":%.2f,\"video_convert_fps\":%.2f,"
+            "\"video_upload_fps\":%.2f,\"avg_frame_ms\":%.3f,\"avg_decode_ms\":%.3f,"
+            "\"avg_sws_ms\":%.3f,\"avg_upload_ms\":%.3f},",
+            rates.uiFps,
+            rates.videoDecodeFps,
+            rates.videoConvertFps,
+            rates.videoUploadFps,
+            rates.avgFrameMs,
+            rates.avgDecodeMs,
+            rates.avgSwsMs,
+            rates.avgUploadMs);
+        oss << buf;
+
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "\"mode\":{\"skip_sws\":%s,\"skip_upload\":%s,\"vsync\":%s,"
+            "\"max_video_height\":%d,\"skip_loop_filter\":%d,\"video_threads\":%d}}",
+            mode.skipSwsScale.load(std::memory_order_relaxed) ? "true" : "false",
+            mode.skipVideoUpload.load(std::memory_order_relaxed) ? "true" : "false",
+            mode.vsyncEnabled.load(std::memory_order_relaxed) ? "true" : "false",
+            mode.maxVideoHeight.load(std::memory_order_relaxed),
+            mode.skipLoopFilter.load(std::memory_order_relaxed),
+            mode.videoThreads.load(std::memory_order_relaxed));
+        oss << buf;
+
+        return oss.str();
+    }
+
+    static std::string BuildFilesJsonForProbe(std::string_view dirPath)
+    {
+        std::string err;
+        const auto entries = dirPath.empty()
+            ? Platform::Win32FileSystem::ListDrives()
+            : Platform::Win32FileSystem::ListDirectory(dirPath, true, &err);
+
+        std::string out = "{\"path\":\"" + XAmp::Core::JsonEscape(dirPath) +
+                          "\",\"error\":\"" + XAmp::Core::JsonEscape(err) + "\",\"entries\":[";
+        for (std::size_t i = 0; i < entries.size(); ++i)
+        {
+            const auto& e = entries[i];
+            if (i > 0)
+                out += ',';
+            const bool isDir = (e.kind == XAmp::Core::BrowserEntryKind::Drive ||
+                                e.kind == XAmp::Core::BrowserEntryKind::Dir ||
+                                e.kind == XAmp::Core::BrowserEntryKind::Parent);
+            const std::string fullPath = (e.kind == XAmp::Core::BrowserEntryKind::Drive || e.kind == XAmp::Core::BrowserEntryKind::Parent || dirPath.empty())
+                ? e.pathToken
+                : XAmp::Core::JoinWindowsPath(dirPath, e.pathToken);
+            const bool isVideo = (!isDir && XAmp::Core::IsVideoFormat(fullPath));
+            const bool decodable = (!isDir && XAmp::Core::IsDecodableFormat(fullPath));
+            out += "{\"name\":\"" + XAmp::Core::JsonEscape(e.name) +
+                   "\",\"path\":\"" + XAmp::Core::JsonEscape(fullPath) +
+                   "\",\"is_dir\":" + (isDir ? "true" : "false") +
+                   ",\"is_video\":" + (isVideo ? "true" : "false") +
+                   ",\"decodable\":" + (decodable ? "true" : "false") + "}";
+        }
+        out += "]}";
+        return out;
+    }
+
+    void LogSystemResources() const
+    {
+        std::uint64_t memUsed = 0;
+        std::uint64_t memLimit = 0;
+        try
+        {
+            memUsed = System::MemoryManager::AppMemoryUsage();
+            memLimit = System::MemoryManager::AppMemoryUsageLimit();
+        }
+        catch (...)
+        {
+        }
+        const unsigned hwThreads = std::thread::hardware_concurrency();
+        char buf[256]{};
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "hw_threads=%u mem_used=%.1fMB mem_limit=%.1fMB (game_mode_likely=%s)",
+            hwThreads,
+            static_cast<double>(memUsed) / (1024.0 * 1024.0),
+            static_cast<double>(memLimit) / (1024.0 * 1024.0),
+            (memLimit > 2ull * 1024ull * 1024ull * 1024ull) ? "true" : "false");
+        Platform::Logger::Info("system", buf);
+    }
+
+    void MaybeLogVideoPerfHeartbeat(const std::chrono::steady_clock::time_point now)
+    {
+        if (std::chrono::duration<double>(now - m_lastPerfHeartbeat).count() < 3.0)
+            return;
+        m_lastPerfHeartbeat = now;
+
+        const auto snap = m_audio.Snapshot();
+        if (!snap.hasVideo || snap.state != Audio::PlaybackState::Playing)
+            return;
+
+        const auto& perf = XAmp::Core::PerfMetrics::Global();
+        const auto rates = perf.SnapshotRates();
+        const auto stream = perf.StreamInfoSnapshot();
+        char buf[512]{};
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "ui=%.1ffps dec=%.1ffps conv=%.1ffps up=%.1ffps | "
+            "frame=%.1fms dec=%.1fms sws=%.1fms up=%.1fms | "
+            "vq=%u aq=%u drop_q=%llu drop_late=%llu starv=%llu underrun=%llu skip_nonref=%d | "
+            "stream=%s %s %dx%d->%dx%d@%.2ffps thr=%d",
+            rates.uiFps,
+            rates.videoDecodeFps,
+            rates.videoConvertFps,
+            rates.videoUploadFps,
+            rates.avgFrameMs,
+            rates.avgDecodeMs,
+            rates.avgSwsMs,
+            rates.avgUploadMs,
+            perf.videoQueueDepth.load(std::memory_order_relaxed),
+            perf.audioQueuedBuffers.load(std::memory_order_relaxed),
+            static_cast<unsigned long long>(perf.videoFramesDroppedQueueFull.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(perf.videoFramesDroppedOverdue.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(perf.videoQueueStarved.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(perf.audioUnderruns.load(std::memory_order_relaxed)),
+            perf.skipFrameNonRefActive.load(std::memory_order_relaxed) ? 1 : 0,
+            stream.codec.c_str(),
+            stream.srcPixFmt.c_str(),
+            stream.srcWidth,
+            stream.srcHeight,
+            stream.outWidth,
+            stream.outHeight,
+            stream.streamFps,
+            stream.threadCount);
+        Platform::Logger::Info("perf", buf);
+    }
+
+    bool BuildVideoDumpBmpForProbe(std::vector<std::uint8_t>& outBmp) const
+    {
+        std::lock_guard lock(m_videoFrameMutex);
+        const std::uint32_t w = m_videoFrame.width;
+        const std::uint32_t h = m_videoFrame.height;
+        if (w == 0 || h == 0 || m_videoFrame.rgba.size() < static_cast<std::size_t>(w) * h * 4u)
+            return false;
+
+        const std::uint32_t rowStride = ((w * 3u) + 3u) & ~3u;
+        const std::uint32_t imgBytes = rowStride * h;
+        const std::uint32_t fileBytes = 54u + imgBytes;
+        outBmp.assign(fileBytes, 0);
+
+        auto writeU16 = [&](std::size_t off, std::uint16_t v) {
+            outBmp[off] = static_cast<std::uint8_t>(v & 0xFFu);
+            outBmp[off + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+        };
+        auto writeU32 = [&](std::size_t off, std::uint32_t v) {
+            outBmp[off] = static_cast<std::uint8_t>(v & 0xFFu);
+            outBmp[off + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+            outBmp[off + 2] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
+            outBmp[off + 3] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
+        };
+
+        outBmp[0] = 'B';
+        outBmp[1] = 'M';
+        writeU32(2, fileBytes);
+        writeU32(10, 54u);
+        writeU32(14, 40u);
+        writeU32(18, w);
+        writeU32(22, h); // bottom-up DIB
+        writeU16(26, 1u);
+        writeU16(28, 24u);
+        writeU32(34, imgBytes);
+
+        const std::uint8_t* src = m_videoFrame.rgba.data();
+        for (std::uint32_t y = 0; y < h; ++y)
+        {
+            const std::uint8_t* srcRow = src + static_cast<std::size_t>(h - 1u - y) * w * 4u;
+            std::uint8_t* dstRow = outBmp.data() + 54u + static_cast<std::size_t>(y) * rowStride;
+            for (std::uint32_t x = 0; x < w; ++x)
+            {
+                dstRow[x * 3u + 0u] = srcRow[x * 4u + 2u]; // B
+                dstRow[x * 3u + 1u] = srcRow[x * 4u + 1u]; // G
+                dstRow[x * 3u + 2u] = srcRow[x * 4u + 0u]; // R
+            }
+        }
+        return true;
+    }
+
+    void StartProbeServer()
+    {
+        Platform::ProbeServerConfig cfg;
+        cfg.localFolder = Platform::Logger::LocalFolderPath();
+        cfg.logFilePath = Platform::Logger::LogFilePath();
+        cfg.port = 8765;
+        cfg.getStatusJson = [this]() { return BuildStatusJsonForProbe(); };
+        cfg.getPerfJson = [](bool reset) { return XAmp::Core::PerfMetrics::Global().BuildPerfJson(reset); };
+        cfg.getPlaylistJson = [this]() { return m_playerUi.BuildPlaylistJsonForProbe(); };
+        cfg.getFilesJson = [](std::string_view dirPath) { return BuildFilesJsonForProbe(dirPath); };
+        cfg.getVideoDumpBmp = [this](std::vector<std::uint8_t>& bmp) { return BuildVideoDumpBmpForProbe(bmp); };
+        cfg.onControl = [this](std::string_view route, std::string_view query) -> Platform::ProbeControlResult {
+            using Cmd = XAmp::UI::PlayerUi::ProbeCommand;
+            using Kind = XAmp::UI::PlayerUi::ProbeCommandKind;
+
+            if (route == "/play")
+            {
+                const std::string pathParam = XAmp::Core::UrlDecode(XAmp::Core::QueryParam(query, "path"));
+                const std::string idxParam = XAmp::Core::QueryParam(query, "index");
+                if (!pathParam.empty())
+                {
+                    if (!Platform::Win32FileSystem::FileExists(pathParam))
+                        return { false, 404, "file not found: " + pathParam };
+                    Cmd cmd;
+                    cmd.kind = Kind::PlayPath;
+                    cmd.text = pathParam;
+                    m_playerUi.EnqueueProbeCommand(std::move(cmd));
+                    Platform::Logger::Info("probe", "remote play path: " + pathParam);
+                    return { true, 200, "queued play path" };
+                }
+                if (!idxParam.empty())
+                {
+                    const auto idx = static_cast<std::size_t>(std::max(0, std::atoi(idxParam.c_str())));
+                    const auto st = m_playerUi.SnapshotProbeUiState();
+                    if (idx >= st.playlistCount)
+                        return { false, 400, "playlist index out of range" };
+                    Cmd cmd;
+                    cmd.kind = Kind::PlayIndex;
+                    cmd.index = idx;
+                    m_playerUi.EnqueueProbeCommand(std::move(cmd));
+                    Platform::Logger::Info("probe", "remote play index: " + std::to_string(idx));
+                    return { true, 200, "queued play index" };
+                }
+                m_playerUi.EnqueueProbeCommand({ .kind = Kind::Play });
+                return { true, 200, "queued play" };
+            }
+            if (route == "/pause")
+            {
+                m_playerUi.EnqueueProbeCommand({ .kind = Kind::Pause });
+                return { true, 200, "queued pause" };
+            }
+            if (route == "/stop")
+            {
+                m_playerUi.EnqueueProbeCommand({ .kind = Kind::Stop });
+                return { true, 200, "queued stop" };
+            }
+            if (route == "/next")
+            {
+                m_playerUi.EnqueueProbeCommand({ .kind = Kind::Next });
+                return { true, 200, "queued next" };
+            }
+            if (route == "/prev")
+            {
+                m_playerUi.EnqueueProbeCommand({ .kind = Kind::Prev });
+                return { true, 200, "queued prev" };
+            }
+            if (route == "/seek")
+            {
+                const std::string secStr = XAmp::Core::QueryParam(query, "sec");
+                if (secStr.empty())
+                    return { false, 400, "missing sec parameter" };
+                Cmd cmd;
+                cmd.kind = Kind::Seek;
+                cmd.seconds = std::strtod(secStr.c_str(), nullptr);
+                m_playerUi.EnqueueProbeCommand(std::move(cmd));
+                return { true, 200, "queued seek" };
+            }
+            if (route == "/fullscreen")
+            {
+                const std::string onStr = XAmp::Core::QueryParam(query, "on");
+                Cmd cmd;
+                cmd.kind = Kind::SetFullscreen;
+                cmd.flag = onStr.empty() ? -1 : ((onStr == "1" || onStr == "true") ? 1 : 0);
+                m_playerUi.EnqueueProbeCommand(std::move(cmd));
+                return { true, 200, "queued fullscreen" };
+            }
+            if (route == "/message")
+            {
+                const std::string text = XAmp::Core::UrlDecode(XAmp::Core::QueryParam(query, "text")).substr(0, 200);
+                if (text.empty())
+                    return { false, 400, "missing text parameter" };
+                Cmd cmd;
+                cmd.kind = Kind::ShowMessage;
+                cmd.text = text;
+                m_playerUi.EnqueueProbeCommand(std::move(cmd));
+                return { true, 200, "queued message" };
+            }
+            return { false, 400, "unknown control route" };
+        };
+        m_probeServer.Start(std::move(cfg));
+    }
+
     HRESULT RenderOneFrame()
     {
         const auto now = std::chrono::steady_clock::now();
+        const double rawDeltaMs = std::chrono::duration<double, std::milli>(now - m_lastFrame).count();
         const float deltaSec = std::clamp(
-            std::chrono::duration<float>(now - m_lastFrame).count(),
+            static_cast<float>(rawDeltaMs / 1000.0),
             1.0f / 1000.0f,
             0.1f);
         m_lastFrame = now;
@@ -545,6 +1028,9 @@ private:
         m_smoothedFrameMs = m_smoothedFrameMs <= 0.0f
             ? (deltaSec * 1000.0f)
             : (m_smoothedFrameMs * 0.9f + (deltaSec * 1000.0f) * 0.1f);
+
+        XAmp::Core::RenderFrameSample perfSample{};
+        perfSample.frameTotalMs = rawDeltaMs > 0.0 ? std::min(rawDeltaMs, 1000.0) : (deltaSec * 1000.0);
 
         const XAmp::Core::GamepadFrameState pad = m_gamepad.Poll(deltaSec);
         Platform::GamepadInput::SubmitToImGui(pad);
@@ -559,26 +1045,47 @@ private:
         if (wheel != 0.0f)
             io.AddMouseWheelEvent(0.0f, wheel);
 
+        if (m_playerUi.ConsumeSkinAtlasDirty())
+            SyncActiveSkinAtlas();
+
         if (m_playerUi.ConsumeThemeChanged())
             ApplyActiveTheme();
 
         m_renderer.BeginFrame(deltaSec);
 
         // Zero-copy swap of any newly decoded RGBA video frame into the D3D12 streaming texture
-        if (m_audio.SwapLatestVideoFrame(m_lastVideoSeq, m_videoFrame))
+        const auto tSwap0 = std::chrono::steady_clock::now();
+        bool gotVideoFrame = false;
         {
-            m_lastVideoSeq = m_videoFrame.seq;
-            if (m_videoFrame.width > 0 && m_videoFrame.height > 0 && !m_videoFrame.rgba.empty())
+            std::lock_guard vfLock(m_videoFrameMutex);
+            gotVideoFrame = m_audio.SwapLatestVideoFrame(m_lastVideoSeq, m_videoFrame);
+            const auto tSwap1 = std::chrono::steady_clock::now();
+            perfSample.videoSwapMs = std::chrono::duration<double, std::milli>(tSwap1 - tSwap0).count();
+
+            if (gotVideoFrame)
             {
-                (void)m_renderer.UpdateVideoFrame(
-                    m_videoFrame.rgba.data(),
-                    m_videoFrame.width,
-                    m_videoFrame.height,
-                    m_videoFrame.width * 4u);
-            }
-            else
-            {
-                m_renderer.ClearVideoTexture();
+                m_lastVideoSeq = m_videoFrame.seq;
+                if (m_videoFrame.width > 0 && m_videoFrame.height > 0 && !m_videoFrame.rgba.empty())
+                {
+                    auto& perf = XAmp::Core::PerfMetrics::Global();
+                    if (!perf.Mode().skipVideoUpload.load(std::memory_order_relaxed))
+                    {
+                        const auto tUp0 = std::chrono::steady_clock::now();
+                        (void)m_renderer.UpdateVideoFrame(
+                            m_videoFrame.rgba.data(),
+                            m_videoFrame.width,
+                            m_videoFrame.height,
+                            m_videoFrame.width * 4u);
+                        const auto tUp1 = std::chrono::steady_clock::now();
+                        perfSample.videoUploadMs = std::chrono::duration<double, std::milli>(tUp1 - tUp0).count();
+                        perfSample.hadVideoUpload = true;
+                        perf.videoFramesUploaded.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                else
+                {
+                    m_renderer.ClearVideoTexture();
+                }
             }
         }
 
@@ -610,6 +1117,7 @@ private:
         diagCtx.hotplugCount = m_gamepad.HotplugEventCount();
 
         const auto keys = std::exchange(m_pendingKeys, XAmp::UI::KeyActions{});
+        const auto tUi0 = std::chrono::steady_clock::now();
         m_playerUi.UpdateAndRender(
             diagCtx,
             pad,
@@ -619,15 +1127,60 @@ private:
             m_renderer.Width(),
             m_renderer.Height(),
             m_uiScale);
+        const auto tUi1 = std::chrono::steady_clock::now();
+        perfSample.uiMs = std::chrono::duration<double, std::milli>(tUi1 - tUi0).count();
 
         if (m_playerUi.ConsumeThemeChanged())
             ApplyActiveTheme();
 
-        return m_renderer.EndFrame();
+        const HRESULT endHr = m_renderer.EndFrame();
+        const auto renderTimings = m_renderer.LastRenderTimings();
+        perfSample.renderWaitFenceMs = renderTimings.waitFenceMs;
+        perfSample.renderRecordExecMs = renderTimings.recordExecMs;
+        perfSample.presentMs = renderTimings.presentMs;
+        XAmp::Core::PerfMetrics::Global().RecordRenderFrame(perfSample);
+        MaybeLogVideoPerfHeartbeat(now);
+        return endHr;
+    }
+
+    void AcquireDisplayKeepAwake()
+    {
+        if (m_displayKeepAwakeActive)
+            return;
+        try
+        {
+            if (!m_displayRequest)
+                m_displayRequest = winrt::Windows::System::Display::DisplayRequest();
+            m_displayRequest.RequestActive();
+            m_displayKeepAwakeActive = true;
+            Platform::Logger::Info("display", "DisplayRequest active (Xbox screen dim/screensaver prevented)");
+        }
+        catch (...)
+        {
+            Platform::Logger::Warn("display", "DisplayRequest::RequestActive failed");
+        }
+    }
+
+    void ReleaseDisplayKeepAwake()
+    {
+        if (!m_displayKeepAwakeActive || !m_displayRequest)
+            return;
+        try
+        {
+            m_displayRequest.RequestRelease();
+            m_displayKeepAwakeActive = false;
+            Platform::Logger::Info("display", "DisplayRequest released");
+        }
+        catch (...)
+        {
+            m_displayKeepAwakeActive = false;
+        }
     }
 
     void ShutdownRuntime()
     {
+        ReleaseDisplayKeepAwake();
+        m_probeServer.Stop();
         m_playerUi.FlushPersistenceSync();
         m_audio.Shutdown();
         m_gamepad.Shutdown();
@@ -650,6 +1203,7 @@ private:
         m_pointerDown = false;
         m_playerUi.OnSuspend();
         m_renderer.WaitForGpu();
+        ReleaseDisplayKeepAwake();
         Platform::Logger::Info("app", "suspending (count=" + std::to_string(m_suspendCount) + ")");
         Platform::Logger::Flush();
         deferral.Complete();
@@ -662,6 +1216,7 @@ private:
         m_heldKeys.clear();
         m_lastFrame = std::chrono::steady_clock::now();
         m_pendingResize = true;
+        AcquireDisplayKeepAwake();
         m_playerUi.OnResume();
         Platform::Logger::Info("app", "resuming (count=" + std::to_string(m_resumeCount) + ")");
     }
@@ -669,9 +1224,13 @@ private:
     UI::CoreWindow m_window{ nullptr };
     Display::DisplayInformation m_display{ nullptr };
     Display::DisplayInformation::DpiChanged_revoker m_dpiChanged;
+    winrt::Windows::System::Display::DisplayRequest m_displayRequest{ nullptr };
+    bool m_displayKeepAwakeActive = false;
     Platform::D3D12Renderer m_renderer;
     Platform::GamepadInput m_gamepad;
+    Platform::ProbeServer m_probeServer;
     Audio::AudioEngine m_audio;
+    mutable std::mutex m_videoFrameMutex;
     Audio::VideoFrameSnapshot m_videoFrame{};
     std::uint64_t m_lastVideoSeq = 0;
     XAmp::UI::PlayerUi m_playerUi{ m_audio };
@@ -680,6 +1239,8 @@ private:
     std::vector<unsigned char> m_boldFontBytes;
     std::set<int> m_heldKeys;
     std::string m_deviceFamily = "Unknown";
+    std::chrono::steady_clock::time_point m_startTime{};
+    std::chrono::steady_clock::time_point m_lastPerfHeartbeat{};
     std::chrono::steady_clock::time_point m_lastFrame{};
     float m_uiScale = 1.0f;
     float m_smoothedFrameMs = 0.0f;

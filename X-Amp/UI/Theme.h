@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Core/WinampSkin.h"
+
 #include <imgui.h>
 
 #include <cstddef>
@@ -106,5 +108,6 @@ struct Theme
 
 [[nodiscard]] std::span<const Theme> AllThemes() noexcept;
 [[nodiscard]] const Theme& ThemeByIndex(std::size_t idx) noexcept;
+[[nodiscard]] Theme ThemeFromWinampSkin(const Core::WinampSkin& skin, const char* namePtr) noexcept;
 void ApplyThemeToImGui(const Theme& theme, float uiScale);
 }

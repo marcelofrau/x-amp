@@ -19,6 +19,8 @@ struct Settings
 {
     // Visual & Layout
     std::size_t themeIdx = 0;
+    std::string skinName; // Empty = native theme; otherwise .wsz filename or full path
+    bool skinNearestFilter = false; // false = Bilinear (default), true = Nearest (pixel-art)
     std::uint8_t visMode = 0; // 0=Winamp FFT (default), 1=CRT Scope, 2=Waterfall, 3=AdTracker II
     bool showEq = true;
     bool showPl = true;

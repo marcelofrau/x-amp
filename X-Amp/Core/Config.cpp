@@ -149,6 +149,14 @@ Settings ParseSettings(std::string_view content, bool* outHadMalformedLines)
         {
             s.themeIdx = ParseInt<std::size_t>(val, s.themeIdx, ok) % kThemeCount;
         }
+        else if (key == "skin_name")
+        {
+            s.skinName = std::string(val);
+        }
+        else if (key == "skin_nearest")
+        {
+            s.skinNearestFilter = ParseBool(val, s.skinNearestFilter, ok);
+        }
         else if (key == "vis_mode")
         {
             s.visMode = static_cast<std::uint8_t>(ParseInt<std::uint32_t>(val, s.visMode, ok) % kVisualizerCount);
@@ -300,6 +308,9 @@ std::string SerializeSettings(const Settings& s)
     out.reserve(1024);
     out += "# X-Amp Persistent Configuration (tui-amp compatible)\n";
     out += "theme_idx=" + std::to_string(s.themeIdx % kThemeCount) + "\n";
+    if (!s.skinName.empty())
+        out += "skin_name=" + s.skinName + "\n";
+    out += "skin_nearest=" + std::string(s.skinNearestFilter ? "1" : "0") + "\n";
     out += "vis_mode=" + std::to_string(s.visMode % kVisualizerCount) + "\n";
     out += "show_eq=" + std::string(s.showEq ? "1" : "0") + "\n";
     out += "show_pl=" + std::string(s.showPl ? "1" : "0") + "\n";
