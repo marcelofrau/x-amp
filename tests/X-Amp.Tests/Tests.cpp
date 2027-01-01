@@ -39,7 +39,7 @@ void TestVersion()
     Check(
         XAmp::Core::kVersionMajor == 0 &&
         XAmp::Core::kVersionMinor == 2 &&
-        XAmp::Core::kVersionPatch == 1 &&
+        XAmp::Core::kVersionPatch == 2 &&
         XAmp::Core::kVersionBuild >= 0,
         "version constants");
 }

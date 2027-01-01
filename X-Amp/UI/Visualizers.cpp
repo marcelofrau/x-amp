@@ -20,8 +20,8 @@ void RenderFftSpectrum(
     float scale)
 {
     const float padX = 28.0f * scale;
-    const float topPad = 76.0f * scale;
-    const float botPad = 56.0f * scale;
+    const float topPad = 36.0f * scale;
+    const float botPad = 50.0f * scale;
     const ImVec2 rMin{ min.x + padX, min.y + topPad };
     const ImVec2 rMax{ max.x - padX, max.y - botPad };
     const float w = std::max(1.0f, rMax.x - rMin.x);
@@ -131,8 +131,8 @@ void RenderAdTracker(
     float scale)
 {
     const float padX = 28.0f * scale;
-    const float topPad = 72.0f * scale;
-    const float botPad = 24.0f * scale;
+    const float topPad = 24.0f * scale;
+    const float botPad = 20.0f * scale;
     const ImVec2 rMin{ min.x + padX, min.y + topPad };
     const ImVec2 rMax{ max.x - padX, max.y - botPad };
     const float w = std::max(1.0f, rMax.x - rMin.x);
@@ -278,8 +278,8 @@ void RenderCrtOscilloscope(
     float scale)
 {
     const float padX = 28.0f * scale;
-    const float topPad = 76.0f * scale;
-    const float botPad = 32.0f * scale;
+    const float topPad = 28.0f * scale;
+    const float botPad = 26.0f * scale;
     const ImVec2 rMin{ min.x + padX, min.y + topPad };
     const ImVec2 rMax{ max.x - padX, max.y - botPad };
     const float w = std::max(1.0f, rMax.x - rMin.x);
@@ -379,7 +379,7 @@ void RenderWaterfall(
     float scale)
 {
     const float padX = 20.0f * scale;
-    const float topPad = 72.0f * scale;
+    const float topPad = 24.0f * scale;
     const float botPad = 20.0f * scale;
     const ImVec2 rMin{ min.x + padX, min.y + topPad };
     const ImVec2 rMax{ max.x - padX, max.y - botPad };
@@ -410,9 +410,9 @@ const char* VisualizerModeShortName(VisualizerMode mode) noexcept
     switch (mode)
     {
     case VisualizerMode::WinampFft: return "FFT";
-    case VisualizerMode::AdTracker: return "TRK";
     case VisualizerMode::CrtScope:  return "CRT";
     case VisualizerMode::Waterfall: return "WFL";
+    case VisualizerMode::AdTracker: return "TRK";
     }
     return "FFT";
 }
@@ -422,9 +422,9 @@ const char* VisualizerModeName(VisualizerMode mode) noexcept
     switch (mode)
     {
     case VisualizerMode::WinampFft: return "Winamp FFT";
-    case VisualizerMode::AdTracker: return "AdTracker II";
     case VisualizerMode::CrtScope:  return "CRT Scope";
     case VisualizerMode::Waterfall: return "Waterfall";
+    case VisualizerMode::AdTracker: return "AdTracker II";
     }
     return "Winamp FFT";
 }

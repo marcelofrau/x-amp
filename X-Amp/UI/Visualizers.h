@@ -14,9 +14,9 @@ namespace XAmp::UI
 enum class VisualizerMode : std::uint8_t
 {
     WinampFft = 0,
-    AdTracker = 1,
-    CrtScope = 2,
-    Waterfall = 3,
+    CrtScope = 1,
+    Waterfall = 2,
+    AdTracker = 3,
 };
 
 [[nodiscard]] const char* VisualizerModeShortName(VisualizerMode mode) noexcept;

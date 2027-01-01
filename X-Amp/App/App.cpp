@@ -564,8 +564,8 @@ private:
 
         m_renderer.BeginFrame(deltaSec);
 
-        // Upload any newly decoded RGBA video frame into the D3D12 streaming texture
-        if (m_audio.CopyLatestVideoFrame(m_lastVideoSeq, m_videoFrame))
+        // Zero-copy swap of any newly decoded RGBA video frame into the D3D12 streaming texture
+        if (m_audio.SwapLatestVideoFrame(m_lastVideoSeq, m_videoFrame))
         {
             m_lastVideoSeq = m_videoFrame.seq;
             if (m_videoFrame.width > 0 && m_videoFrame.height > 0 && !m_videoFrame.rgba.empty())

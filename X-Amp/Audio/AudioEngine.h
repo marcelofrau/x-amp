@@ -86,7 +86,8 @@ public:
     void OnResume();
 
     [[nodiscard]] PlaybackSnapshot Snapshot() const;
-    bool CopyLatestVideoFrame(std::uint64_t lastSeenSeq, VideoFrameSnapshot& outFrame) const;
+    // Zero-copy swap into caller's reusable buffer when a newer video frame is ready!
+    bool SwapLatestVideoFrame(std::uint64_t lastSeenSeq, VideoFrameSnapshot& ioFrame);
 
     void UpdateAnalyzerForUi(float deltaSeconds);
     [[nodiscard]] const Core::Dsp::Analyzer& Analyzer() const noexcept { return m_analyzer; }
@@ -128,7 +129,7 @@ private:
     void HandleCommand(const Command& cmd);
     [[nodiscard]] double CurrentPositionSec() const;
     void PublishSnapshot();
-    void PublishVideoFrame(DecodedVideoFrame&& frame);
+    void PublishVideoFrame(std::vector<std::uint8_t>& convertedRgba, std::uint32_t width, std::uint32_t height);
     void ClearPublishedVideoFrame();
     void PumpVideoFrameAtCurrentPos();
 
@@ -151,6 +152,7 @@ private:
 
     mutable std::mutex m_videoMutex;
     VideoFrameSnapshot m_publishedVideo{};
+    std::vector<std::uint8_t> m_workerRgbaScratch;
 
     // Worker-owned playback state
     PlaybackState m_state = PlaybackState::Stopped;

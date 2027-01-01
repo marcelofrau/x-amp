@@ -19,7 +19,7 @@ struct Settings
 {
     // Visual & Layout
     std::size_t themeIdx = 0;
-    std::uint8_t visMode = 1; // 0=FFT, 1=AdTracker, 2=CRT, 3=Waterfall
+    std::uint8_t visMode = 0; // 0=Winamp FFT (default), 1=CRT Scope, 2=Waterfall, 3=AdTracker II
     bool showEq = true;
     bool showPl = true;
     bool showRemaining = false;

@@ -35,21 +35,13 @@ struct TrackMetadata
     std::string errorMessage;
 };
 
-struct DecodedVideoFrame
-{
-    double ptsSec = 0.0;
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    std::vector<std::uint8_t> rgba;
-};
-
 class FFmpegDecoder
 {
 public:
     static constexpr int kTargetSampleRate = 48000;
     static constexpr int kMaxVideoWidth = 1280;
     static constexpr int kMaxVideoHeight = 720;
-    static constexpr std::size_t kMaxQueuedVideoFrames = 16;
+    static constexpr std::size_t kMaxQueuedVideoFrames = 12;
 
     FFmpegDecoder() = default;
     ~FFmpegDecoder();
@@ -66,11 +58,16 @@ public:
     bool SeekSeconds(double seconds);
     std::size_t DecodeFrames(float* outL, float* outR, std::size_t maxFrames, bool& outEof);
 
-    // Pumps packets until at least one video frame is buffered (for initial/seek preview or silent video).
+    // Pumps packets until at least one raw video frame is buffered (for initial/seek preview or silent video).
     bool PumpVideoUntilPts(double targetPtsSec, bool& outEof);
 
-    // Pops the latest decoded video frame whose PTS <= masterPtsSec (+ small sync lead).
-    bool PopVideoFrameForPts(double masterPtsSec, DecodedVideoFrame& outFrame);
+    // Discards overdue raw AVFrames without running swscale, then converts ONLY the single winning frame
+    // into the caller-reused RGBA buffer (zero per-frame heap allocations!).
+    bool PopVideoFrameForPts(
+        double masterPtsSec,
+        std::vector<std::uint8_t>& reusableRgba,
+        std::uint32_t& outWidth,
+        std::uint32_t& outHeight);
 
     [[nodiscard]] bool IsOpen() const noexcept { return m_audioCodecCtx != nullptr || m_videoCodecCtx != nullptr; }
     [[nodiscard]] bool HasAudio() const noexcept { return m_audioCodecCtx != nullptr; }
@@ -80,9 +77,16 @@ public:
     struct AppFileHandle;
 
 private:
+    struct QueuedRawVideoFrame
+    {
+        double ptsSec = 0.0;
+        AVFrame* frame = nullptr;
+    };
+
     bool ReadAndDispatchOnePacket();
     void DrainAudioFrames();
     void DrainVideoFrames();
+    void ClearVideoQueue();
     bool EnsureSwsContext(int srcW, int srcH, int srcPixFmt);
 
     AppFileHandle* m_fileHandle = nullptr;
@@ -111,7 +115,7 @@ private:
     std::vector<float> m_pendingR;
     std::size_t m_pendingOffset = 0;
 
-    std::deque<DecodedVideoFrame> m_videoQueue;
+    std::deque<QueuedRawVideoFrame> m_videoQueue;
     double m_lastVideoPtsSec = 0.0;
     bool m_firstVideoEmitted = false;
     bool m_demuxEof = false;

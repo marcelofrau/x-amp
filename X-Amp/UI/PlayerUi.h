@@ -15,13 +15,6 @@
 
 namespace XAmp::UI
 {
-enum class FocusRegion : std::uint8_t
-{
-    Deck,
-    Playlist,
-    Visualizer,
-};
-
 enum class ModalKind : std::uint8_t
 {
     None,
@@ -103,7 +96,6 @@ private:
     void SeekByDelta(double deltaSec);
 
     void HandleGlobalInput(const Core::GamepadFrameState& pad, const KeyActions& keys, const Audio::PlaybackSnapshot& snap, float dt);
-    void HandleRegionInput(const Core::GamepadFrameState& pad, const KeyActions& keys, const Audio::PlaybackSnapshot& snap, float dt);
     void HandleModalInput(const Core::GamepadFrameState& pad, const KeyActions& keys);
 
     enum class DeckButton : std::size_t
@@ -127,7 +119,6 @@ private:
     [[nodiscard]] float DeckPressDepth(DeckButton btn) const noexcept;
     void UpdateDeckPressAnim(float dt);
 
-    void CycleFocusRegion();
     void ToggleFullscreenStage();
     void CycleStageView(bool hasVideo, int direction);
     void OpenBrowserModal();
@@ -156,9 +147,10 @@ private:
     Core::Playlist m_playlist;
     M0DebugOverlay m_m0Overlay;
 
-    FocusRegion m_focus = FocusRegion::Deck;
     ModalKind m_modal = ModalKind::None;
     int m_eqCursor = 0; // 0=PRE, 1..10=bands 0..9
+    bool m_playlistScrollNeeded = true;
+    bool m_browserScrollNeeded = false;
 
     // Browser state
     bool m_browserInDrives = true;

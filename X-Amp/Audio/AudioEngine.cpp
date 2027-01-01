@@ -135,12 +135,15 @@ PlaybackSnapshot AudioEngine::Snapshot() const
     return m_published;
 }
 
-bool AudioEngine::CopyLatestVideoFrame(std::uint64_t lastSeenSeq, VideoFrameSnapshot& outFrame) const
+bool AudioEngine::SwapLatestVideoFrame(std::uint64_t lastSeenSeq, VideoFrameSnapshot& ioFrame)
 {
     std::lock_guard lock(m_videoMutex);
     if (m_publishedVideo.seq == lastSeenSeq)
         return false;
-    outFrame = m_publishedVideo;
+    ioFrame.seq = m_publishedVideo.seq;
+    ioFrame.width = m_publishedVideo.width;
+    ioFrame.height = m_publishedVideo.height;
+    ioFrame.rgba.swap(m_publishedVideo.rgba);
     return true;
 }
 
@@ -153,12 +156,17 @@ Core::Dsp::GraphicEq AudioEngine::EqCurvePreview() const
 void AudioEngine::UpdateAnalyzerForUi(float deltaSeconds)
 {
     bool playing = false;
+    bool isVideo = false;
     Core::Dsp::TrackerLiveOverride tracker{};
     {
         std::lock_guard lock(m_stateMutex);
         playing = (m_published.state == PlaybackState::Playing);
+        isVideo = m_published.hasVideo;
         tracker = m_publishedTracker;
     }
+    // Skip FFT/VU/analyzer CPU work completely during video playback!
+    if (isVideo)
+        return;
     m_analyzer.Update(deltaSeconds, playing, tracker.valid ? &tracker : nullptr);
 }
 
@@ -195,12 +203,12 @@ double AudioEngine::CurrentPositionSec() const
     return pos;
 }
 
-void AudioEngine::PublishVideoFrame(DecodedVideoFrame&& frame)
+void AudioEngine::PublishVideoFrame(std::vector<std::uint8_t>& convertedRgba, std::uint32_t width, std::uint32_t height)
 {
     std::lock_guard lock(m_videoMutex);
-    m_publishedVideo.width = frame.width;
-    m_publishedVideo.height = frame.height;
-    m_publishedVideo.rgba = std::move(frame.rgba);
+    m_publishedVideo.width = width;
+    m_publishedVideo.height = height;
+    m_publishedVideo.rgba.swap(convertedRgba);
     ++m_publishedVideo.seq;
 }
 
@@ -224,9 +232,10 @@ void AudioEngine::PumpVideoFrameAtCurrentPos()
     const double pos = CurrentPositionSec();
     bool unusedEof = false;
     m_decoder.PumpVideoUntilPts(pos, unusedEof);
-    DecodedVideoFrame vf{};
-    if (m_decoder.PopVideoFrameForPts(pos, vf))
-        PublishVideoFrame(std::move(vf));
+    std::uint32_t w = 0;
+    std::uint32_t h = 0;
+    if (m_decoder.PopVideoFrameForPts(pos, m_workerRgbaScratch, w, h))
+        PublishVideoFrame(m_workerRgbaScratch, w, h);
 }
 
 void AudioEngine::PublishSnapshot()
@@ -568,9 +577,10 @@ void AudioEngine::WorkerMain()
             const double pos = CurrentPositionSec();
             bool videoEof = false;
             m_decoder.PumpVideoUntilPts(pos, videoEof);
-            DecodedVideoFrame vf{};
-            if (m_decoder.PopVideoFrameForPts(pos, vf))
-                PublishVideoFrame(std::move(vf));
+            std::uint32_t w = 0;
+            std::uint32_t h = 0;
+            if (m_decoder.PopVideoFrameForPts(pos, m_workerRgbaScratch, w, h))
+                PublishVideoFrame(m_workerRgbaScratch, w, h);
 
             if (videoEof && (m_durationSec <= 0.0 || pos >= m_durationSec - 0.05))
             {
@@ -582,7 +592,7 @@ void AudioEngine::WorkerMain()
             {
                 PublishSnapshot();
                 std::unique_lock lock(m_cmdMutex);
-                m_cmdCv.wait_for(lock, std::chrono::milliseconds(8), [this] {
+                m_cmdCv.wait_for(lock, std::chrono::milliseconds(6), [this] {
                     return !m_commands.empty() || m_stopRequested.load(std::memory_order_acquire);
                 });
             }
@@ -598,9 +608,9 @@ void AudioEngine::WorkerMain()
             continue;
         }
 
-        // Keep at most 8 buffers (80 ms) queued for responsive seek/pause with zero underruns.
+        // Keep 12 buffers (120 ms) queued for rock-solid audio even during heavy video keyframes.
         bool trackEnded = false;
-        while (m_output.QueuedBuffers() < 8 && !m_stopRequested.load(std::memory_order_acquire))
+        while (m_output.QueuedBuffers() < 12 && !m_stopRequested.load(std::memory_order_acquire))
         {
             std::size_t produced = 0;
             bool eof = false;
@@ -619,8 +629,9 @@ void AudioEngine::WorkerMain()
             if (produced > 0)
             {
                 m_eq.ProcessBlock(bufL.data(), bufR.data(), produced);
-                // Pre-volume analyzer tap (matching tui-amp calibrated studio VU & FFT!)
-                m_analyzer.PushSamples(bufL.data(), bufR.data(), produced);
+                // Skip analyzer/VU FFT computation when playing video to dedicate CPU to smooth video decode!
+                if (!m_hasVideoStream)
+                    m_analyzer.PushSamples(bufL.data(), bufR.data(), produced);
                 m_gainRamp.ProcessBlock(bufL.data(), bufR.data(), produced);
 
                 for (std::size_t i = 0; i < produced; ++i)
@@ -639,12 +650,13 @@ void AudioEngine::WorkerMain()
             }
         }
 
-        // Sync video frames to the XAudio2 master audio clock!
+        // Sync video frames to the XAudio2 master audio clock (zero-copy swap, zero swscale on skipped frames!)
         if (!m_isDemo && m_hasVideoStream)
         {
-            DecodedVideoFrame vf{};
-            if (m_decoder.PopVideoFrameForPts(CurrentPositionSec(), vf))
-                PublishVideoFrame(std::move(vf));
+            std::uint32_t w = 0;
+            std::uint32_t h = 0;
+            if (m_decoder.PopVideoFrameForPts(CurrentPositionSec(), m_workerRgbaScratch, w, h))
+                PublishVideoFrame(m_workerRgbaScratch, w, h);
         }
 
         if (trackEnded && m_output.QueuedBuffers() == 0)
@@ -657,7 +669,7 @@ void AudioEngine::WorkerMain()
         {
             PublishSnapshot();
             std::unique_lock lock(m_cmdMutex);
-            m_cmdCv.wait_for(lock, std::chrono::milliseconds(8), [this] {
+            m_cmdCv.wait_for(lock, std::chrono::milliseconds(m_hasVideoStream ? 5 : 8), [this] {
                 return !m_commands.empty() || m_stopRequested.load(std::memory_order_acquire);
             });
         }

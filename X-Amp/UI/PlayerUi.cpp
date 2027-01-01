@@ -94,6 +94,7 @@ void PlayerUi::Initialize()
             autoPlay = m_settings.wasPlaying;
         }
         m_playlist.selectedIdx = startIdx;
+        m_playlistScrollNeeded = true;
         PlayTrackAt(startIdx, autoPlay, startPos);
     }
 }
@@ -218,6 +219,7 @@ void PlayerUi::PlayTrackAt(std::size_t index, bool autoPlay, double startPosSec)
 
     m_playlist.currentIdx = index;
     m_playlist.selectedIdx = index;
+    m_playlistScrollNeeded = true;
     const Core::Track& tr = m_playlist.Tracks()[index];
     if (tr.isDemo)
         m_engine.LoadDemo(tr.demoIdx, autoPlay, startPosSec);
@@ -284,16 +286,6 @@ void PlayerUi::UpdateDeckPressAnim(float dt)
     }
 }
 
-void PlayerUi::CycleFocusRegion()
-{
-    switch (m_focus)
-    {
-    case FocusRegion::Deck:       m_focus = FocusRegion::Playlist; break;
-    case FocusRegion::Playlist:   m_focus = FocusRegion::Visualizer; break;
-    case FocusRegion::Visualizer: m_focus = FocusRegion::Deck; break;
-    }
-}
-
 void PlayerUi::ToggleFullscreenStage()
 {
     m_fullscreenStage = !m_fullscreenStage;
@@ -353,6 +345,7 @@ void PlayerUi::OpenBrowserModal()
 void PlayerUi::RefreshBrowserDir()
 {
     m_browserSelected = 0;
+    m_browserScrollNeeded = true;
     m_browserStatus.clear();
     if (m_browserInDrives)
     {
@@ -506,6 +499,8 @@ void PlayerUi::HandleGlobalInput(
 {
     using Core::GamepadButton;
     using Core::HasButton;
+    using Core::HasRepeat;
+    using Core::RepeatAction;
 
     if (keys.toggleDiagnostics)
     {
@@ -547,6 +542,16 @@ void PlayerUi::HandleGlobalInput(
     if (m_modal != ModalKind::None)
         return;
 
+    // 100% Global gamepad & keyboard mapping (no confusing focus regions!)
+    const bool up = HasRepeat(pad.repeatTriggers, RepeatAction::Up) || keys.up;
+    const bool down = HasRepeat(pad.repeatTriggers, RepeatAction::Down) || keys.down;
+    const bool left = HasRepeat(pad.repeatTriggers, RepeatAction::Left) || keys.left;
+    const bool right = HasRepeat(pad.repeatTriggers, RepeatAction::Right) || keys.right;
+    const bool pressA = HasButton(pad.pressed, GamepadButton::A) || keys.accept;
+    const bool pressB = HasButton(pad.pressed, GamepadButton::B) || keys.back;
+    const bool pressX = HasButton(pad.pressed, GamepadButton::X) || keys.addSelected;
+    const bool pressY = HasButton(pad.pressed, GamepadButton::Y) || keys.openActions;
+
     if (HasButton(pad.pressed, GamepadButton::Menu) || keys.openPrefs)
     {
         m_modal = ModalKind::Preferences;
@@ -558,11 +563,6 @@ void PlayerUi::HandleGlobalInput(
         ToggleFullscreenStage();
         return;
     }
-    if (keys.cycleFocus && !m_fullscreenStage)
-    {
-        CycleFocusRegion();
-        return;
-    }
     if (HasButton(pad.pressed, GamepadButton::RightThumbstick) || keys.cycleTheme)
     {
         m_settings.themeIdx = (m_settings.themeIdx + 1) % AllThemes().size();
@@ -571,10 +571,13 @@ void PlayerUi::HandleGlobalInput(
         m_stageFlash = 1.0f;
         ShowToast(std::string("Theme: ") + ActiveTheme().name);
     }
-    if (keys.cycleVis)
-    {
+
+    // D-Pad Left/Right & V key: switch visualizer (or toggle Video/Visualizers when video is loaded)
+    if (left)
+        CycleStageView(snap.hasVideo, -1);
+    if (right || keys.cycleVis)
         CycleStageView(snap.hasVideo, 1);
-    }
+
     if (keys.selectVis >= 0 && keys.selectVis < 4)
     {
         m_preferVideoView = false;
@@ -593,18 +596,99 @@ void PlayerUi::HandleGlobalInput(
         m_configDirty = true;
         ShowToast(std::string("EQ Preset: ") + presets[m_settings.eqPreset].name);
     }
-    if (keys.openBrowser)
+
+    // D-Pad Up/Down: always scroll the Playlist (or Volume in Fullscreen Cinema)
+    if (m_fullscreenStage)
+    {
+        if (up)
+        {
+            const int nextVol = std::clamp(static_cast<int>(m_settings.volume) + 5, 0, 100);
+            m_settings.volume = static_cast<std::uint32_t>(nextVol);
+            m_settings.muted = false;
+            m_engine.SetVolume(m_settings.volume);
+            m_engine.SetMuted(false);
+            m_configDirty = true;
+            ShowToast("Volume: " + std::to_string(m_settings.volume) + "%", false, 1.5f);
+        }
+        if (down)
+        {
+            const int nextVol = std::clamp(static_cast<int>(m_settings.volume) - 5, 0, 100);
+            m_settings.volume = static_cast<std::uint32_t>(nextVol);
+            m_engine.SetVolume(m_settings.volume);
+            m_configDirty = true;
+            ShowToast("Volume: " + std::to_string(m_settings.volume) + "%", false, 1.5f);
+        }
+    }
+    else
+    {
+        const std::size_t n = m_playlist.Tracks().size();
+        if (n > 0)
+        {
+            if (up && m_playlist.selectedIdx > 0)
+            {
+                --m_playlist.selectedIdx;
+                m_playlistScrollNeeded = true;
+            }
+            if (down && m_playlist.selectedIdx + 1 < n)
+            {
+                ++m_playlist.selectedIdx;
+                m_playlistScrollNeeded = true;
+            }
+        }
+    }
+
+    // X / O: Open File Browser (sinks Eject button on Winamp deck)
+    if (pressX || keys.openBrowser)
     {
         TriggerDeckPress(DeckButton::Eject);
         OpenBrowserModal();
         return;
+    }
+
+    // Y: Open Equalizer Overlay (sinks EQ switch on Winamp deck)
+    if (pressY)
+    {
+        TriggerDeckPress(DeckButton::Eq);
+        m_modal = ModalKind::Equalizer;
+        return;
+    }
+
+    // B: Exit Fullscreen if in cinema mode, otherwise Stop (sinks Stop button!)
+    if (pressB)
+    {
+        if (m_fullscreenStage)
+        {
+            ToggleFullscreenStage();
+            return;
+        }
+        TriggerDeckPress(DeckButton::Stop);
+        m_engine.Stop();
     }
     if (keys.stopPlayback)
     {
         TriggerDeckPress(DeckButton::Stop);
         m_engine.Stop();
     }
-    if (keys.playPause)
+
+    // A: Play newly highlighted playlist track if different from current, otherwise Play/Pause
+    if (pressA)
+    {
+        if (m_playlist.Tracks().empty())
+        {
+            ShowToast("Playlist empty — Press X to browse or Menu to load demos");
+        }
+        else if (!m_fullscreenStage && (!m_playlist.currentIdx || *m_playlist.currentIdx != m_playlist.selectedIdx))
+        {
+            TriggerDeckPress(DeckButton::Play);
+            PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
+        }
+        else
+        {
+            TriggerDeckPress(snap.state == Audio::PlaybackState::Playing ? DeckButton::Pause : DeckButton::Play);
+            m_engine.TogglePlayPause();
+        }
+    }
+    else if (keys.playPause)
     {
         if (!m_playlist.currentIdx && !m_playlist.Tracks().empty())
         {
@@ -618,8 +702,7 @@ void PlayerUi::HandleGlobalInput(
         }
     }
 
-    // Continuous trigger seek (always active in Fullscreen, or outside Playlist paging)
-    if (m_fullscreenStage || m_focus != FocusRegion::Playlist)
+    // Continuous trigger seek (works globally and sinks << / >> on Winamp deck without cluttering the legend bar)
     {
         const bool lt = HasButton(pad.held, GamepadButton::LeftTrigger);
         const bool rt = HasButton(pad.held, GamepadButton::RightTrigger);
@@ -636,8 +719,8 @@ void PlayerUi::HandleGlobalInput(
         }
     }
 
-    // Right stick analog Volume / Balance (always available in Fullscreen, Deck & Visualizer)
-    if ((m_fullscreenStage || m_focus == FocusRegion::Deck || m_focus == FocusRegion::Visualizer) && pad.connected)
+    // Right stick analog Volume / Balance (always global!)
+    if (pad.connected)
     {
         if (std::abs(pad.rightStickFilteredY) > 0.01f)
         {
@@ -671,179 +754,6 @@ void PlayerUi::HandleGlobalInput(
                 }
             }
         }
-    }
-}
-
-void PlayerUi::HandleRegionInput(
-    const Core::GamepadFrameState& pad,
-    const KeyActions& keys,
-    const Audio::PlaybackSnapshot& snap,
-    float)
-{
-    if (m_modal != ModalKind::None)
-        return;
-
-    using Core::GamepadButton;
-    using Core::HasButton;
-    using Core::HasRepeat;
-    using Core::RepeatAction;
-
-    const bool up = HasRepeat(pad.repeatTriggers, RepeatAction::Up) || keys.up;
-    const bool down = HasRepeat(pad.repeatTriggers, RepeatAction::Down) || keys.down;
-    const bool left = HasRepeat(pad.repeatTriggers, RepeatAction::Left) || keys.left;
-    const bool right = HasRepeat(pad.repeatTriggers, RepeatAction::Right) || keys.right;
-    const bool pressA = HasButton(pad.pressed, GamepadButton::A) || keys.accept;
-    const bool pressB = HasButton(pad.pressed, GamepadButton::B) || keys.back;
-    const bool pressX = HasButton(pad.pressed, GamepadButton::X) || keys.addSelected;
-    const bool pressY = HasButton(pad.pressed, GamepadButton::Y) || keys.openActions;
-
-    // Dedicated Fullscreen Cinema input mapping (controls Video or Visualizer edge-to-edge)
-    if (m_fullscreenStage)
-    {
-        if (pressB)
-        {
-            ToggleFullscreenStage();
-            return;
-        }
-        if (pressA)
-        {
-            if (m_playlist.Tracks().empty())
-                ShowToast("Playlist empty — Press X to browse");
-            else if (!m_playlist.currentIdx)
-                PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
-            else
-                m_engine.TogglePlayPause();
-        }
-        if (left) CycleStageView(snap.hasVideo, -1);
-        if (right) CycleStageView(snap.hasVideo, 1);
-        if (up)
-        {
-            const int nextVol = std::clamp(static_cast<int>(m_settings.volume) + 5, 0, 100);
-            m_settings.volume = static_cast<std::uint32_t>(nextVol);
-            m_settings.muted = false;
-            m_engine.SetVolume(m_settings.volume);
-            m_engine.SetMuted(false);
-            m_configDirty = true;
-            ShowToast("Volume: " + std::to_string(m_settings.volume) + "%", false, 1.5f);
-        }
-        if (down)
-        {
-            const int nextVol = std::clamp(static_cast<int>(m_settings.volume) - 5, 0, 100);
-            m_settings.volume = static_cast<std::uint32_t>(nextVol);
-            m_engine.SetVolume(m_settings.volume);
-            m_configDirty = true;
-            ShowToast("Volume: " + std::to_string(m_settings.volume) + "%", false, 1.5f);
-        }
-        if (pressX) OpenBrowserModal();
-        if (pressY) m_modal = ModalKind::Equalizer;
-        return;
-    }
-
-    switch (m_focus)
-    {
-    case FocusRegion::Deck:
-        if (pressA)
-        {
-            if (m_playlist.Tracks().empty())
-            {
-                ShowToast("Playlist empty — Press X to browse or Menu to load demos");
-            }
-            else if (!m_playlist.currentIdx)
-            {
-                TriggerDeckPress(DeckButton::Play);
-                PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
-            }
-            else
-            {
-                TriggerDeckPress(snap.state == Audio::PlaybackState::Playing ? DeckButton::Pause : DeckButton::Play);
-                m_engine.TogglePlayPause();
-            }
-        }
-        if (pressB)
-        {
-            TriggerDeckPress(DeckButton::Stop);
-            m_engine.Stop();
-        }
-        if (pressX)
-        {
-            TriggerDeckPress(DeckButton::Eject);
-            OpenBrowserModal();
-        }
-        if (pressY)
-        {
-            TriggerDeckPress(DeckButton::Eq);
-            m_modal = ModalKind::Equalizer;
-        }
-        if (left)
-        {
-            TriggerDeckPress(DeckButton::Rewind);
-            SeekByDelta(-static_cast<double>(m_settings.seekStepSec));
-        }
-        if (right)
-        {
-            TriggerDeckPress(DeckButton::FastForward);
-            SeekByDelta(static_cast<double>(m_settings.seekStepSec));
-        }
-        if (down) m_focus = FocusRegion::Playlist;
-        if (up) m_focus = FocusRegion::Visualizer;
-        break;
-
-    case FocusRegion::Playlist:
-    {
-        const std::size_t n = m_playlist.Tracks().size();
-        if (n > 0)
-        {
-            if (up)
-            {
-                if (m_playlist.selectedIdx > 0) --m_playlist.selectedIdx;
-                else m_focus = FocusRegion::Deck;
-            }
-            if (down && m_playlist.selectedIdx + 1 < n) ++m_playlist.selectedIdx;
-            if (HasButton(pad.pressed, GamepadButton::LeftTrigger))
-                m_playlist.selectedIdx = m_playlist.selectedIdx > 8 ? (m_playlist.selectedIdx - 8) : 0;
-            if (HasButton(pad.pressed, GamepadButton::RightTrigger))
-                m_playlist.selectedIdx = std::min(n - 1, m_playlist.selectedIdx + 8);
-            if (pressA)
-            {
-                TriggerDeckPress(DeckButton::Play);
-                PlayTrackAt(m_playlist.selectedIdx, true, 0.0);
-            }
-        }
-        else if (up)
-        {
-            m_focus = FocusRegion::Deck;
-        }
-        if (pressX)
-        {
-            TriggerDeckPress(DeckButton::Shuffle);
-            m_playlist.shuffle = !m_playlist.shuffle;
-            m_configDirty = true;
-            ShowToast(m_playlist.shuffle ? "Shuffle ON" : "Shuffle OFF");
-        }
-        if (pressY)
-        {
-            m_modal = ModalKind::PlaylistActions;
-            m_menuCursor = 0;
-        }
-        if (left) m_focus = FocusRegion::Visualizer;
-        if (pressB) m_focus = FocusRegion::Deck;
-        break;
-    }
-
-    case FocusRegion::Visualizer:
-        if (pressA || right) CycleStageView(snap.hasVideo, 1);
-        if (left) CycleStageView(snap.hasVideo, -1);
-        if (pressX)
-        {
-            m_settings.themeIdx = (m_settings.themeIdx + 1) % AllThemes().size();
-            m_themeChanged = true;
-            m_configDirty = true;
-            m_stageFlash = 1.0f;
-            ShowToast(std::string("Theme: ") + ActiveTheme().name);
-        }
-        if (pressY) m_modal = ModalKind::Equalizer;
-        if (pressB || down) m_focus = FocusRegion::Deck;
-        break;
     }
 }
 
@@ -949,12 +859,26 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
         }
         if (!m_browserEntries.empty())
         {
-            if (up && m_browserSelected > 0) --m_browserSelected;
-            if (down && m_browserSelected + 1 < m_browserEntries.size()) ++m_browserSelected;
+            if (up && m_browserSelected > 0)
+            {
+                --m_browserSelected;
+                m_browserScrollNeeded = true;
+            }
+            if (down && m_browserSelected + 1 < m_browserEntries.size())
+            {
+                ++m_browserSelected;
+                m_browserScrollNeeded = true;
+            }
             if (HasButton(pad.pressed, GamepadButton::LeftTrigger))
+            {
                 m_browserSelected = m_browserSelected > 8 ? (m_browserSelected - 8) : 0;
+                m_browserScrollNeeded = true;
+            }
             if (HasButton(pad.pressed, GamepadButton::RightTrigger))
+            {
                 m_browserSelected = std::min(m_browserEntries.size() - 1, m_browserSelected + 8);
+                m_browserScrollNeeded = true;
+            }
             if (pressA) EnterBrowserSelected();
             if (pressX) AddBrowserSelected();
         }
@@ -1112,7 +1036,6 @@ void PlayerUi::RenderVisualizerCanvas(
     float scale)
 {
     const Theme& theme = ActiveTheme();
-    const bool focused = (m_modal == ModalKind::None && (m_focus == FocusRegion::Visualizer || m_fullscreenStage));
 
     std::string title = snap.title;
     if (title.empty())
@@ -1139,17 +1062,8 @@ void PlayerUi::RenderVisualizerCanvas(
     const bool showingVideo = snap.hasVideo && m_preferVideoView;
     if (showingVideo)
     {
-        // Cinema obsidian backdrop with subtle reactive theme ambilight glow behind the video frame
-        draw->AddRectFilled(min, max, IM_COL32(6, 8, 12, 255));
-        const float glowA = 0.08f + m_fx.beatPulse * 0.10f;
-        draw->AddRectFilledMultiColor(
-            min, { max.x, min.y + (max.y - min.y) * 0.35f },
-            theme.lcdAccent.ToImU32(glowA), theme.lcdAccent.ToImU32(glowA),
-            theme.lcdAccent.ToImU32(0.0f), theme.lcdAccent.ToImU32(0.0f));
-        draw->AddRectFilledMultiColor(
-            { min.x, max.y - (max.y - min.y) * 0.25f }, max,
-            theme.lcdFg.ToImU32(0.0f), theme.lcdFg.ToImU32(0.0f),
-            theme.lcdFg.ToImU32(glowA * 0.7f), theme.lcdFg.ToImU32(glowA * 0.7f));
+        // Pure deep cinema black backdrop (zero extra FX/glow overhead during video playback!)
+        draw->AddRectFilled(min, max, IM_COL32(4, 6, 9, 255));
 
         if (video.textureId != 0 && video.width > 0 && video.height > 0)
         {
@@ -1171,7 +1085,7 @@ void PlayerUi::RenderVisualizerCanvas(
         }
         else
         {
-            const char* loadingTxt = "DECODING VIDEO STREAM...";
+            const char* loadingTxt = "DECODING VIDEO...";
             const ImVec2 lTs = ImGui::CalcTextSize(loadingTxt);
             draw->AddText(
                 { (min.x + max.x - lTs.x) * 0.5f, (min.y + max.y - lTs.y) * 0.5f },
@@ -1181,7 +1095,7 @@ void PlayerUi::RenderVisualizerCanvas(
     }
     else
     {
-        // Full-bleed borderless wallpaper canvas with live particles, aurora & CRT FX!
+        // Pure full-bleed wallpaper visualizer stage (zero top button clutter!)
         RenderVisualizerStage(
             draw,
             min,
@@ -1196,8 +1110,8 @@ void PlayerUi::RenderVisualizerCanvas(
             scale);
     }
 
-    // Subtle luminous sweep flash when switching visualizer, video, fullscreen, or theme
-    if (m_stageFlash > 0.01f)
+    // Subtle luminous sweep flash when switching visualizer or theme
+    if (m_stageFlash > 0.01f && !showingVideo)
     {
         const float sweepX = min.x + (1.0f - m_stageFlash) * (max.x - min.x);
         const float sweepW = 140.0f * scale;
@@ -1208,181 +1122,41 @@ void PlayerUi::RenderVisualizerCanvas(
         draw->AddRectFilled(min, max, theme.textHighlight.ToImU32(m_stageFlash * 0.06f));
     }
 
-    // Floating translucent HUD pills (auto-fades cleanly in Fullscreen cinema mode!)
-    if (hudAlpha > 0.02f)
+    // In Fullscreen Cinema mode only, show a minimal auto-hiding track & progress bar at the top
+    if (m_fullscreenStage && hudAlpha > 0.02f)
     {
-        const float hudX0 = min.x + 24.0f * scale;
         const float hudY0 = min.y + 18.0f * scale;
-        const float chipH = 30.0f * scale;
-        const float chipW = 62.0f * scale;
+        const float pillH = 32.0f * scale;
+        const std::string timeStr = FormatMmSs(snap.positionSec) + " / " + (snap.durationSec > 0.01 ? FormatMmSs(snap.durationSec) : "--:--");
+        const std::string infoLine = title + "   ·   " + timeStr;
+        const ImVec2 iTs = ImGui::CalcTextSize(infoLine.c_str());
+        const float maxW = std::max(240.0f, (max.x - min.x) * 0.62f);
+        const float pillW = std::min(maxW, iTs.x + 42.0f * scale);
+        const float pillX = min.x + ((max.x - min.x) - pillW) * 0.5f;
+        const ImVec2 pMin{ pillX, hudY0 };
+        const ImVec2 pMax{ pillX + pillW, hudY0 + pillH };
 
-        float cx = hudX0;
+        draw->AddRectFilled(pMin, pMax, theme.lcdBg.ToImU32(0.78f * hudAlpha), 5.0f * scale);
+        draw->AddRect(pMin, pMax, theme.bevelHi.ToImU32(0.45f * hudAlpha), 5.0f * scale, 0, 1.0f);
 
-        // [VID] chip shown whenever the active track has a video stream
-        if (snap.hasVideo)
-        {
-            const bool active = m_preferVideoView;
-            const ImVec2 cMin{ cx, hudY0 };
-            const ImVec2 cMax{ cx + chipW, hudY0 + chipH };
-
-            ImGui::SetCursorScreenPos(cMin);
-            if (ImGui::InvisibleButton("##StageVid", { chipW, chipH }))
-            {
-                m_preferVideoView = true;
-                m_stageFlash = 0.85f;
-            }
-            const bool hov = ImGui::IsItemHovered();
-
-            draw->AddRectFilled(
-                cMin, cMax,
-                active ? theme.selBg.ToImU32(0.92f * hudAlpha) : (hov ? theme.chassisBg.ToImU32(0.78f * hudAlpha) : theme.lcdBg.ToImU32(0.65f * hudAlpha)),
-                5.0f * scale);
-            draw->AddRect(
-                cMin, cMax,
-                active ? theme.lcdFg.ToImU32(hudAlpha) : theme.bevelHi.ToImU32(0.4f * hudAlpha),
-                5.0f * scale,
-                0,
-                active ? 1.8f : 1.0f);
-
-            const char* lbl = "VID";
-            const ImVec2 ts = ImGui::CalcTextSize(lbl);
-            draw->AddText(
-                { cMin.x + (chipW - ts.x) * 0.5f, cMin.y + (chipH - ts.y) * 0.5f },
-                active ? theme.textHighlight.ToImU32(hudAlpha) : theme.lcdFg.ToImU32(0.9f * hudAlpha),
-                lbl);
-            cx += chipW + 8.0f * scale;
-        }
-
-        for (std::uint8_t i = 0; i < 4; ++i)
-        {
-            const auto mode = static_cast<VisualizerMode>(i);
-            const bool active = (!showingVideo) && ((m_settings.visMode % 4u) == i);
-            const ImVec2 cMin{ cx, hudY0 };
-            const ImVec2 cMax{ cx + chipW, hudY0 + chipH };
-
-            ImGui::SetCursorScreenPos(cMin);
-            char id[24]{};
-            std::snprintf(id, sizeof(id), "##StageVis%u", static_cast<unsigned>(i));
-            if (ImGui::InvisibleButton(id, { chipW, chipH }))
-            {
-                m_preferVideoView = false;
-                m_settings.visMode = i;
-                m_configDirty = true;
-                m_stageFlash = 0.85f;
-            }
-            const bool hov = ImGui::IsItemHovered();
-
-            draw->AddRectFilled(
-                cMin, cMax,
-                active ? theme.selBg.ToImU32(0.88f * hudAlpha) : (hov ? theme.chassisBg.ToImU32(0.75f * hudAlpha) : theme.lcdBg.ToImU32(0.62f * hudAlpha)),
-                5.0f * scale);
-            draw->AddRect(
-                cMin, cMax,
-                active ? (focused ? theme.lcdFg.ToImU32(hudAlpha) : theme.lcdAccent.ToImU32(0.95f * hudAlpha)) : theme.bevelHi.ToImU32(0.35f * hudAlpha),
-                5.0f * scale,
-                0,
-                active ? 1.6f : 1.0f);
-
-            const char* lbl = VisualizerModeShortName(mode);
-            const ImVec2 ts = ImGui::CalcTextSize(lbl);
-            draw->AddText(
-                { cMin.x + (chipW - ts.x) * 0.5f, cMin.y + (chipH - ts.y) * 0.5f },
-                active ? theme.textHighlight.ToImU32(hudAlpha) : theme.textMuted.ToImU32(0.9f * hudAlpha),
-                lbl);
-            cx += chipW + 8.0f * scale;
-        }
-
-        // Top-right Fullscreen pill (with embedded Xbox View glyph!)
-        const char* fsLabel = m_fullscreenStage ? "EXIT" : "FULL";
-        const ImVec2 fsTs = ImGui::CalcTextSize(fsLabel);
-        const float glyphH = 18.0f * scale;
-        const float fsW = fsTs.x + glyphH + 34.0f * scale;
-        const ImVec2 fsMin{ max.x - 24.0f * scale - fsW, hudY0 };
-        const ImVec2 fsMax{ max.x - 24.0f * scale, hudY0 + chipH };
-        ImGui::SetCursorScreenPos(fsMin);
-        if (ImGui::InvisibleButton("##StageFullscreen", { fsW, chipH }))
-            ToggleFullscreenStage();
-        const bool fsHov = ImGui::IsItemHovered();
-
-        draw->AddRectFilled(
-            fsMin, fsMax,
-            m_fullscreenStage ? theme.selBg.ToImU32(0.90f * hudAlpha) : (fsHov ? theme.chassisBg.ToImU32(0.82f * hudAlpha) : theme.lcdBg.ToImU32(0.68f * hudAlpha)),
-            5.0f * scale);
-        draw->AddRect(
-            fsMin, fsMax,
-            (m_fullscreenStage || fsHov) ? theme.lcdFg.ToImU32(0.95f * hudAlpha) : theme.lcdAccent.ToImU32(0.70f * hudAlpha),
-            5.0f * scale, 0, 1.4f);
-
-        const float gw = DrawXboxGlyph(draw, { fsMin.x + 10.0f * scale, fsMin.y + (chipH - glyphH) * 0.5f }, glyphH, XboxGlyph::View, theme);
+        draw->PushClipRect({ pMin.x + 12.0f * scale, pMin.y }, { pMax.x - 12.0f * scale, pMax.y }, true);
         draw->AddText(
-            { fsMin.x + 10.0f * scale + gw + 7.0f * scale, fsMin.y + (chipH - fsTs.y) * 0.5f },
-            m_fullscreenStage ? theme.textHighlight.ToImU32(hudAlpha) : theme.lcdFg.ToImU32(0.95f * hudAlpha),
-            fsLabel);
+            { pMin.x + std::max(12.0f * scale, (pillW - iTs.x) * 0.5f), pMin.y + (pillH - iTs.y) * 0.5f - 1.5f * scale },
+            theme.textHighlight.ToImU32(hudAlpha),
+            infoLine.c_str());
+        draw->PopClipRect();
 
-        // Theme badge pill immediately to the left of Fullscreen pill
-        const std::string themeBadge = std::string(theme.shortTag);
-        const ImVec2 tTs = ImGui::CalcTextSize(themeBadge.c_str());
-        const float tW = tTs.x + 24.0f * scale;
-        const ImVec2 tMin{ fsMin.x - 10.0f * scale - tW, hudY0 };
-        const ImVec2 tMax{ fsMin.x - 10.0f * scale, hudY0 + chipH };
-        ImGui::SetCursorScreenPos(tMin);
-        if (ImGui::InvisibleButton("##StageTheme", { tW, chipH }))
+        const float prog = (snap.durationSec > 0.01) ? static_cast<float>(std::clamp(snap.positionSec / snap.durationSec, 0.0, 1.0)) : 0.0f;
+        const float barY = pMax.y - 3.0f * scale;
+        draw->AddLine({ pMin.x + 6.0f * scale, barY }, { pMax.x - 6.0f * scale, barY }, theme.vuOff.ToImU32(0.7f * hudAlpha), 2.0f * scale);
+        if (prog > 0.001f)
         {
-            m_settings.themeIdx = (m_settings.themeIdx + 1) % AllThemes().size();
-            m_themeChanged = true;
-            m_configDirty = true;
-            m_stageFlash = 0.85f;
+            draw->AddLine(
+                { pMin.x + 6.0f * scale, barY },
+                { pMin.x + 6.0f * scale + (pillW - 12.0f * scale) * prog, barY },
+                theme.lcdFg.ToImU32(hudAlpha),
+                2.2f * scale);
         }
-        draw->AddRectFilled(tMin, tMax, theme.lcdBg.ToImU32(0.62f * hudAlpha), 5.0f * scale);
-        draw->AddRect(tMin, tMax, focused ? theme.lcdAccent.ToImU32(0.85f * hudAlpha) : theme.bevelHi.ToImU32(0.4f * hudAlpha), 5.0f * scale, 0, 1.2f);
-        draw->AddText({ tMin.x + 12.0f * scale, tMin.y + (chipH - tTs.y) * 0.5f }, theme.lcdAccent.ToImU32(0.95f * hudAlpha), themeBadge.c_str());
-
-        // Cinema Fullscreen centered track & progress pill (only when enough width between left & right pills)
-        if (m_fullscreenStage && (tMin.x - cx) > 220.0f * scale)
-        {
-            const std::string timeStr = FormatMmSs(snap.positionSec) + " / " + (snap.durationSec > 0.01 ? FormatMmSs(snap.durationSec) : "--:--");
-            const std::string infoLine = title + "   ·   " + timeStr;
-            const ImVec2 iTs = ImGui::CalcTextSize(infoLine.c_str());
-            const float availCenterW = (tMin.x - cx) - 24.0f * scale;
-            const float pillW = std::min(availCenterW, iTs.x + 36.0f * scale);
-            const float pillX = cx + ((tMin.x - cx) - pillW) * 0.5f;
-            const ImVec2 pMin{ pillX, hudY0 };
-            const ImVec2 pMax{ pillX + pillW, hudY0 + chipH };
-
-            draw->AddRectFilled(pMin, pMax, theme.lcdBg.ToImU32(0.76f * hudAlpha), 5.0f * scale);
-            draw->AddRect(pMin, pMax, theme.bevelHi.ToImU32(0.42f * hudAlpha), 5.0f * scale, 0, 1.0f);
-
-            draw->PushClipRect({ pMin.x + 10.0f * scale, pMin.y }, { pMax.x - 10.0f * scale, pMax.y }, true);
-            draw->AddText(
-                { pMin.x + std::max(10.0f * scale, (pillW - iTs.x) * 0.5f), pMin.y + (chipH - iTs.y) * 0.5f - 1.5f * scale },
-                theme.textHighlight.ToImU32(hudAlpha),
-                infoLine.c_str());
-            draw->PopClipRect();
-
-            // Thin luminous progress hairline along bottom of cinema pill
-            const float prog = (snap.durationSec > 0.01) ? static_cast<float>(std::clamp(snap.positionSec / snap.durationSec, 0.0, 1.0)) : 0.0f;
-            const float barY = pMax.y - 3.0f * scale;
-            draw->AddLine({ pMin.x + 6.0f * scale, barY }, { pMax.x - 6.0f * scale, barY }, theme.vuOff.ToImU32(0.7f * hudAlpha), 2.0f * scale);
-            if (prog > 0.001f)
-            {
-                draw->AddLine(
-                    { pMin.x + 6.0f * scale, barY },
-                    { pMin.x + 6.0f * scale + (pillW - 12.0f * scale) * prog, barY },
-                    theme.lcdFg.ToImU32(hudAlpha),
-                    2.2f * scale);
-            }
-        }
-    }
-
-    // Breathing focus glow accent along top edge when Visualizer stage is focused in split mode
-    if (focused && !m_fullscreenStage)
-    {
-        const float pulse = 0.65f + 0.35f * std::sin(m_fx.timeSec * 3.8f);
-        draw->AddRectFilled({ min.x, min.y }, { max.x, min.y + 3.0f * scale }, theme.lcdAccent.ToImU32(pulse));
-        draw->AddRectFilledMultiColor(
-            { min.x, min.y + 3.0f * scale }, { max.x, min.y + 18.0f * scale },
-            theme.lcdAccent.ToImU32(0.22f * pulse), theme.lcdAccent.ToImU32(0.22f * pulse),
-            theme.lcdAccent.ToImU32(0.0f), theme.lcdAccent.ToImU32(0.0f));
     }
 }
 
@@ -1394,11 +1168,11 @@ void PlayerUi::RenderCompactDeck(
     float scale)
 {
     const Theme& theme = ActiveTheme();
-    const bool focused = (m_modal == ModalKind::None && m_focus == FocusRegion::Deck);
-    Widgets::DrawRackChassis(draw, min, max, theme, focused, scale);
+    const bool activeChrome = (m_modal == ModalKind::None);
+    Widgets::DrawRackChassis(draw, min, max, theme, activeChrome, scale);
 
     const float titleH = 28.0f * scale;
-    Widgets::DrawWinampTitleBar(draw, min, { max.x, min.y + titleH }, "X-AMP", theme, focused, scale);
+    Widgets::DrawWinampTitleBar(draw, min, { max.x, min.y + titleH }, "X-AMP", theme, activeChrome, scale);
 
     const float pad = 12.0f * scale;
     const float x0 = min.x + pad;
@@ -1489,18 +1263,35 @@ void PlayerUi::RenderCompactDeck(
         snap.state == Audio::PlaybackState::Error ? theme.vuPeak.ToImU32(1.0f) : theme.lcdFg.ToImU32(0.95f),
         techBot);
 
-    // Studio Stereo VU bridge across full width of LCD
-    const auto& an = m_engine.Analyzer();
+    // Studio Stereo VU bridge for audio tracks — skipped completely during video playback!
     const float vuY0 = lcdMin.y + 58.0f * scale;
-    const float vuH = 11.0f * scale;
-    draw->AddText({ lcdMin.x + 8.0f * scale, vuY0 - 3.0f * scale }, theme.textMuted.ToImU32(1.0f), "L");
-    Widgets::DrawLedVuBar(draw, { lcdMin.x + 24.0f * scale, vuY0 }, { lcdMax.x - 10.0f * scale, vuY0 + vuH },
-        an.vuL, an.peakL, m_settings.vuPeakHold, 26, theme);
+    if (snap.hasVideo)
+    {
+        char vidInfo[64]{};
+        if (snap.videoWidth > 0 && snap.videoHeight > 0)
+            std::snprintf(vidInfo, sizeof(vidInfo), "VIDEO PLAYBACK  ·  %ux%u  %s", snap.videoWidth, snap.videoHeight, snap.videoCodec.c_str());
+        else
+            std::snprintf(vidInfo, sizeof(vidInfo), "VIDEO PLAYBACK");
+        const ImVec2 vTs = ImGui::CalcTextSize(vidInfo);
+        draw->AddRectFilled({ lcdMin.x + 8.0f * scale, vuY0 }, { lcdMax.x - 10.0f * scale, lcdMax.y - 8.0f * scale }, theme.vuOff.ToImU32(0.45f), 3.0f * scale);
+        draw->AddText(
+            { lcdMin.x + ((lcdMax.x - lcdMin.x) - vTs.x) * 0.5f, vuY0 + ((lcdMax.y - 8.0f * scale - vuY0) - vTs.y) * 0.5f },
+            theme.lcdAccent.ToImU32(0.95f),
+            vidInfo);
+    }
+    else
+    {
+        const auto& an = m_engine.Analyzer();
+        const float vuH = 11.0f * scale;
+        draw->AddText({ lcdMin.x + 8.0f * scale, vuY0 - 3.0f * scale }, theme.textMuted.ToImU32(1.0f), "L");
+        Widgets::DrawLedVuBar(draw, { lcdMin.x + 24.0f * scale, vuY0 }, { lcdMax.x - 10.0f * scale, vuY0 + vuH },
+            an.vuL, an.peakL, m_settings.vuPeakHold, 26, theme);
 
-    const float vuY1 = vuY0 + vuH + 6.0f * scale;
-    draw->AddText({ lcdMin.x + 8.0f * scale, vuY1 - 3.0f * scale }, theme.textMuted.ToImU32(1.0f), "R");
-    Widgets::DrawLedVuBar(draw, { lcdMin.x + 24.0f * scale, vuY1 }, { lcdMax.x - 10.0f * scale, vuY1 + vuH },
-        an.vuR, an.peakR, m_settings.vuPeakHold, 26, theme);
+        const float vuY1 = vuY0 + vuH + 6.0f * scale;
+        draw->AddText({ lcdMin.x + 8.0f * scale, vuY1 - 3.0f * scale }, theme.textMuted.ToImU32(1.0f), "R");
+        Widgets::DrawLedVuBar(draw, { lcdMin.x + 24.0f * scale, vuY1 }, { lcdMax.x - 10.0f * scale, vuY1 + vuH },
+            an.vuR, an.peakR, m_settings.vuPeakHold, 26, theme);
+    }
     y += lcdH + 10.0f * scale;
 
     // 3. Gamepad-centric Volume & Balance LED readouts (controlled via Right Stick, also draggable on PC)
@@ -1659,11 +1450,11 @@ void PlayerUi::RenderPlaylistDock(
     float scale)
 {
     const Theme& theme = ActiveTheme();
-    const bool focused = (m_modal == ModalKind::None && m_focus == FocusRegion::Playlist);
-    Widgets::DrawRackChassis(draw, min, max, theme, focused, scale);
+    const bool activeChrome = (m_modal == ModalKind::None);
+    Widgets::DrawRackChassis(draw, min, max, theme, activeChrome, scale);
 
     const float titleH = 28.0f * scale;
-    Widgets::DrawWinampTitleBar(draw, min, { max.x, min.y + titleH }, "PLAYLIST", theme, focused, scale);
+    Widgets::DrawWinampTitleBar(draw, min, { max.x, min.y + titleH }, "PLAYLIST", theme, activeChrome, scale);
 
     const float pad = 12.0f * scale;
     const float footerH = 30.0f * scale;
@@ -1682,8 +1473,24 @@ void PlayerUi::RenderPlaylistDock(
         else
         {
             const float rowH = std::max(26.0f, 30.0f * scale);
+            const float itemStep = rowH + ImGui::GetStyle().ItemSpacing.y;
+
+            // Automatic scroll whenever the selected playlist row changes via gamepad/keyboard/auto-advance!
+            if (m_playlistScrollNeeded)
+            {
+                m_playlistScrollNeeded = false;
+                const float itemTop = static_cast<float>(m_playlist.selectedIdx) * itemStep;
+                const float itemBot = itemTop + rowH;
+                const float scrollY = ImGui::GetScrollY();
+                const float viewH = ImGui::GetWindowHeight();
+                if (itemTop < scrollY + rowH * 0.5f)
+                    ImGui::SetScrollY(std::max(0.0f, itemTop - rowH * 0.5f));
+                else if (itemBot > scrollY + viewH - rowH * 0.5f)
+                    ImGui::SetScrollY(std::max(0.0f, itemBot - viewH + rowH * 0.5f));
+            }
+
             ImGuiListClipper clipper;
-            clipper.Begin(static_cast<int>(tracks.size()), rowH);
+            clipper.Begin(static_cast<int>(tracks.size()), itemStep);
             while (clipper.Step())
             {
                 for (int idx = clipper.DisplayStart; idx < clipper.DisplayEnd; ++idx)
@@ -1705,10 +1512,8 @@ void PlayerUi::RenderPlaylistDock(
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     if (isSelected)
                     {
-                        dl->AddRectFilled(rPos, { rPos.x + rW, rPos.y + rowH },
-                            focused ? theme.selBg.ToImU32(1.0f) : theme.selBg.ToImU32(0.55f), 2.0f);
-                        if (focused)
-                            dl->AddRectFilled(rPos, { rPos.x + 3.0f * scale, rPos.y + rowH }, theme.lcdAccent.ToImU32(1.0f));
+                        dl->AddRectFilled(rPos, { rPos.x + rW, rPos.y + rowH }, theme.selBg.ToImU32(1.0f), 2.0f);
+                        dl->AddRectFilled(rPos, { rPos.x + 3.0f * scale, rPos.y + rowH }, theme.lcdAccent.ToImU32(1.0f));
                     }
 
                     const ImU32 fg = isPlayingRow
@@ -1725,22 +1530,36 @@ void PlayerUi::RenderPlaylistDock(
                     float textStartX = rPos.x + 8.0f * scale;
                     if (isPlayingRow)
                     {
-                        // Live animated 3-bar dancing equalizer icon synced to audio energy!
-                        const auto& an = m_engine.Analyzer();
-                        const bool activePlay = (snap.state == Audio::PlaybackState::Playing);
-                        const std::array<float, 3> barLevels = {
-                            activePlay ? std::clamp(0.25f + an.bars[1] * 0.75f, 0.2f, 1.0f) : 0.25f,
-                            activePlay ? std::clamp(0.25f + an.bars[10] * 0.85f, 0.2f, 1.0f) : 0.45f,
-                            activePlay ? std::clamp(0.25f + an.bars[22] * 0.85f, 0.2f, 1.0f) : 0.25f,
-                        };
-                        const float eqH = rowH * 0.56f;
-                        const float eqBaseY = rPos.y + (rowH + eqH) * 0.5f;
-                        const float bw = std::max(2.5f, 3.2f * scale);
-                        for (int b = 0; b < 3; ++b)
+                        if (snap.hasVideo)
                         {
-                            const float bx0 = textStartX + static_cast<float>(b) * (bw + 2.0f * scale);
-                            const float bh = eqH * barLevels[static_cast<std::size_t>(b)];
-                            dl->AddRectFilled({ bx0, eqBaseY - bh }, { bx0 + bw, eqBaseY }, theme.lcdFg.ToImU32(1.0f), 1.0f);
+                            // Clean play triangle icon for video tracks (no analyzer overhead!)
+                            const float cy = rPos.y + rowH * 0.5f;
+                            const float pr = 5.0f * scale;
+                            dl->AddTriangleFilled(
+                                { textStartX + 2.0f * scale, cy - pr },
+                                { textStartX + 2.0f * scale, cy + pr },
+                                { textStartX + 2.0f * scale + pr * 1.6f, cy },
+                                theme.lcdFg.ToImU32(1.0f));
+                        }
+                        else
+                        {
+                            // Live animated 3-bar dancing equalizer icon synced to audio energy
+                            const auto& an = m_engine.Analyzer();
+                            const bool activePlay = (snap.state == Audio::PlaybackState::Playing);
+                            const std::array<float, 3> barLevels = {
+                                activePlay ? std::clamp(0.25f + an.bars[1] * 0.75f, 0.2f, 1.0f) : 0.25f,
+                                activePlay ? std::clamp(0.25f + an.bars[10] * 0.85f, 0.2f, 1.0f) : 0.45f,
+                                activePlay ? std::clamp(0.25f + an.bars[22] * 0.85f, 0.2f, 1.0f) : 0.25f,
+                            };
+                            const float eqH = rowH * 0.56f;
+                            const float eqBaseY = rPos.y + (rowH + eqH) * 0.5f;
+                            const float bw = std::max(2.5f, 3.2f * scale);
+                            for (int b = 0; b < 3; ++b)
+                            {
+                                const float bx0 = textStartX + static_cast<float>(b) * (bw + 2.0f * scale);
+                                const float bh = eqH * barLevels[static_cast<std::size_t>(b)];
+                                dl->AddRectFilled({ bx0, eqBaseY - bh }, { bx0 + bw, eqBaseY }, theme.lcdFg.ToImU32(1.0f), 1.0f);
+                            }
                         }
                         textStartX += 18.0f * scale;
                     }
@@ -1998,80 +1817,53 @@ void PlayerUi::RenderLegendFooter(
 
     if (m_fullscreenStage)
     {
-        constexpr std::array<LegendHint, 8> kHints = {{
+        constexpr std::array<LegendHint, 7> kHints = {{
             { XboxGlyph::A, "Play/Pause" },
-            { XboxGlyph::DPadLR, "Video / Visual" },
+            { XboxGlyph::DPadLR, "Visualizer" },
             { XboxGlyph::LbRb, "Track" },
-            { XboxGlyph::LtRt, "Seek" },
-            { XboxGlyph::RightStick, "Vol/Bal" },
-            { XboxGlyph::Y, "Equalizer" },
-            { XboxGlyph::X, "Browse" },
+            { XboxGlyph::RightStick, "Vol" },
+            { XboxGlyph::Y, "EQ" },
+            { XboxGlyph::X, "Open" },
             { XboxGlyph::B, "Exit Full" },
         }};
         if (snap.hasVideo && m_preferVideoView)
         {
-            rightBadge = "CINEMA · VID";
+            rightBadge = "VIDEO";
             if (snap.videoHeight > 0)
                 rightBadge += " " + std::to_string(snap.videoHeight) + "P";
         }
         else
         {
-            rightBadge = std::string("CINEMA · ") + VisualizerModeShortName(static_cast<VisualizerMode>(m_settings.visMode % 4u));
+            rightBadge = VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % 4u));
         }
         DrawGamepadLegendBar(draw, min, max, kHints, rightBadge.c_str(), theme, scale);
         return;
     }
 
-    switch (m_focus)
+    // Single unified global legend bar (no focus-mode switching, no Rew/FF clutter, includes Visualizer toggle!)
+    constexpr std::array<LegendHint, 10> kGlobalHints = {{
+        { XboxGlyph::A, "Play/Pause" },
+        { XboxGlyph::B, "Stop" },
+        { XboxGlyph::X, "Open" },
+        { XboxGlyph::Y, "EQ" },
+        { XboxGlyph::DPadLR, "Visualizer" },
+        { XboxGlyph::LbRb, "Track" },
+        { XboxGlyph::RightStick, "Vol" },
+        { XboxGlyph::R3, "Theme" },
+        { XboxGlyph::View, "Fullscreen" },
+        { XboxGlyph::Menu, "Menu" },
+    }};
+    if (snap.hasVideo && m_preferVideoView)
     {
-    case FocusRegion::Deck:
+        rightBadge = "VIDEO";
+        if (snap.videoHeight > 0)
+            rightBadge += " " + std::to_string(snap.videoHeight) + "P";
+    }
+    else
     {
-        constexpr std::array<LegendHint, 9> kHints = {{
-            { XboxGlyph::A, "Play/Pause" },
-            { XboxGlyph::B, "Stop" },
-            { XboxGlyph::X, "Open" },
-            { XboxGlyph::Y, "Equalizer" },
-            { XboxGlyph::LbRb, "Track" },
-            { XboxGlyph::LtRt, "Rew/FF" },
-            { XboxGlyph::RightStick, "Vol/Bal" },
-            { XboxGlyph::View, "Fullscreen" },
-            { XboxGlyph::Menu, "Menu" },
-        }};
-        rightBadge = std::string("DECK · ") + (snap.hasVideo && m_preferVideoView ? "VID" : VisualizerModeShortName(static_cast<VisualizerMode>(m_settings.visMode % 4u)));
-        DrawGamepadLegendBar(draw, min, max, kHints, rightBadge.c_str(), theme, scale);
-        break;
+        rightBadge = VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % 4u));
     }
-    case FocusRegion::Playlist:
-    {
-        constexpr std::array<LegendHint, 7> kHints = {{
-            { XboxGlyph::DPadUD, "Select" },
-            { XboxGlyph::LtRt, "Page" },
-            { XboxGlyph::A, "Play Track" },
-            { XboxGlyph::X, "Shuffle" },
-            { XboxGlyph::Y, "Actions" },
-            { XboxGlyph::View, "Fullscreen" },
-            { XboxGlyph::B, "Deck" },
-        }};
-        DrawGamepadLegendBar(draw, min, max, kHints, "PLAYLIST", theme, scale);
-        break;
-    }
-    case FocusRegion::Visualizer:
-    {
-        constexpr std::array<LegendHint, 8> kHints = {{
-            { XboxGlyph::A, "Next Stage" },
-            { XboxGlyph::DPadLR, "Video / Visual" },
-            { XboxGlyph::View, "Fullscreen" },
-            { XboxGlyph::X, "Theme" },
-            { XboxGlyph::Y, "Equalizer" },
-            { XboxGlyph::LbRb, "Track" },
-            { XboxGlyph::B, "Deck" },
-            { XboxGlyph::Menu, "Menu" },
-        }};
-        rightBadge = std::string("STAGE · ") + (snap.hasVideo && m_preferVideoView ? "VIDEO" : VisualizerModeName(static_cast<VisualizerMode>(m_settings.visMode % 4u)));
-        DrawGamepadLegendBar(draw, min, max, kHints, rightBadge.c_str(), theme, scale);
-        break;
-    }
-    }
+    DrawGamepadLegendBar(draw, min, max, kGlobalHints, rightBadge.c_str(), theme, scale);
 }
 
 void PlayerUi::RenderActiveModal(
@@ -2139,6 +1931,20 @@ void PlayerUi::RenderActiveModal(
                     ImGui::TextColored(theme.vuPeak.ToImVec4(1.0f), "%s", m_browserStatus.c_str());
 
                 const float rowH = 30.0f * scale;
+                const float itemStep = rowH + ImGui::GetStyle().ItemSpacing.y;
+                if (m_browserScrollNeeded)
+                {
+                    m_browserScrollNeeded = false;
+                    const float itemTop = static_cast<float>(m_browserSelected) * itemStep;
+                    const float itemBot = itemTop + rowH;
+                    const float scrollY = ImGui::GetScrollY();
+                    const float viewH = ImGui::GetWindowHeight();
+                    if (itemTop < scrollY + rowH * 0.5f)
+                        ImGui::SetScrollY(std::max(0.0f, itemTop - rowH * 0.5f));
+                    else if (itemBot > scrollY + viewH - rowH * 0.5f)
+                        ImGui::SetScrollY(std::max(0.0f, itemBot - viewH + rowH * 0.5f));
+                }
+
                 for (std::size_t i = 0; i < m_browserEntries.size(); ++i)
                 {
                     const auto& e = m_browserEntries[i];
@@ -2375,7 +2181,9 @@ void PlayerUi::UpdateAndRender(
         m_toastAlpha = std::max(0.0f, m_toastAlpha - deltaSeconds * 4.5f);
     }
 
-    m_fx.Update(deltaSeconds, m_engine.Analyzer(), snap.state == Audio::PlaybackState::Playing);
+    // Skip VisualFx particle/aurora updates completely during video playback!
+    if (!snap.hasVideo || !m_preferVideoView)
+        m_fx.Update(deltaSeconds, m_engine.Analyzer(), snap.state == Audio::PlaybackState::Playing);
     UpdateDeckPressAnim(deltaSeconds);
     m_stageFlash = std::max(0.0f, m_stageFlash - deltaSeconds * 3.2f);
     if (m_modal != m_lastModal)
@@ -2417,9 +2225,7 @@ void PlayerUi::UpdateAndRender(
         pointerMoved || diagCtx.pointerDown;
 
     HandleGlobalInput(pad, keys, snap, deltaSeconds);
-    if (m_modal == ModalKind::None)
-        HandleRegionInput(pad, keys, snap, deltaSeconds);
-    else
+    if (m_modal != ModalKind::None)
         HandleModalInput(pad, keys);
 
     // Smooth Fullscreen cinema expansion + auto-hiding HUD
