@@ -13,7 +13,7 @@
 ## What it does
 
 - **Plays your music and videos** from USB drives and the console's own storage.
-- **56 visualizers** that move to the sound, with favorites and automatic switching.
+- **38 visualizers** that move to the sound, with favorites and automatic switching.
 - **Winamp skins:** 30 are included, and you can add your own `.wsz` files. There are six built-in themes too.
 - **10-band equalizer** with presets.
 - **Playlists** that are remembered, along with where you stopped.
@@ -26,7 +26,7 @@
 |---|---|
 | ![Spaghettify](docs/screenshots/spaghettify.jpg) | ![Vapor](docs/screenshots/vapor.jpg) |
 | ![Motocross](docs/screenshots/motocross.jpg) | ![Spines](docs/screenshots/spines.jpg) |
-| ![Neon Harbor](docs/screenshots/neon-harbor.jpg) | ![Night City](docs/screenshots/night-city.jpg) |
+| ![Neon Harbor](docs/screenshots/neon-harbor.jpg) | ![Geiss](docs/screenshots/geiss.jpg) |
 | ![Bokeh Dusk](docs/screenshots/bokeh-dusk.jpg) | ![Starfield](docs/screenshots/starfield.jpg) |
 
 Press **left** or **right** on the D-pad to change visualizer, or open **Menu > Visualizer** to see them all. In that list:
@@ -116,7 +116,7 @@ See [Build](docs/BUILD.md), [Xbox deployment](docs/DEPLOY-XBOX.md) and the rest 
 X-Amp is free software under the [GPL-3.0](LICENSE).
 
 - The Pulsr visualizers are [pulsrweb](X-Amp/Assets/pulsr/pulsrweb-LICENSE.txt)'s own, drawn with [three.js](X-Amp/Assets/pulsr/three-LICENSE.txt) (both MIT).
-- 41 visualizers come from its sibling, [X-Files](https://github.com/marcelofrau/x-files-uwp).
+- 23 visualizers come from its sibling, [X-Files](https://github.com/marcelofrau/x-files-uwp).
 - Playback by [FFmpeg](https://ffmpeg.org), interface by [Dear ImGui](https://github.com/ocornut/imgui).
 
 Winamp is a trademark of its owner. X-Amp is not affiliated with it.

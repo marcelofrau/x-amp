@@ -423,6 +423,13 @@ def kinds_first(consts, kinds):
     return [consts, kinds]
 
 
+# Visualizers X-Amp does without.
+LEFT_OUT = {
+    "CircularRadialSpectrum", "ClassicVUMeter", "CrystalCave", "FeedbackTrail", "Lissajous", "LowPolyMountains",
+    "NightCity", "OrbitingCircles", "ParticleBurst", "RetroOscilloscope", "RipplePulse", "SpiralSpectrum",
+    "SynthwaveVuMeter", "ThreeDO", "ThreeDWave", "VoxelCanyon", "VoxelMatrix", "Xbox360Boot",
+}
+
 FIXES = {}
 
 
@@ -439,24 +446,6 @@ def swap(s, *pairs):
             raise ValueError("fix no longer applies: " + a[:80])
         s = s.replace(a, b)
     return s
-
-
-@fix("CrystalCave")
-def _(s):
-    return swap(s,
-        ("new List<(float x, float y)>()", "new List<Tip>()"),
-        ("private struct CycleDef", "private struct Tip { public float x, y; }\nprivate struct Prism { public float ang, len, w, ox, oy; }\nprivate struct CycleDef"),
-        ("new List<(float ang, float len, float w, float ox, float oy)>(n)", "new List<Prism>(n)"),
-        ("tips.Add((sx + MathF.Sin(3f + i) * 1.5f * S, baseY + len));", "tips.Add(Tip{sx + MathF.Sin(3f + i) * 1.5f * S, baseY + len});"),
-        ("list.Add((ang, len, size * (0.07f + 0.06f * rng.Next()), (rng.Next() - 0.5f) * size * 0.35f, (rng.Next() - 0.5f) * size * 0.08f));",
-         "list.Add(Prism{ang, len, size * (0.07f + 0.06f * rng.Next()), (rng.Next() - 0.5f) * size * 0.35f, (rng.Next() - 0.5f) * size * 0.08f});"))
-
-
-@fix("NightCity")
-def _(s):
-    return swap(s,
-        ("var tint = new Vector4(alpha / 255f, alpha / 255f, alpha / 255f, alpha / 255f);", ""),  # never read
-        (".SizeInPixels.", ".Size."))  # the sprite is at 96 DPI, where the two agree
 
 
 @fix("NeonHarbor")
@@ -515,7 +504,7 @@ def main():
     files = [source / "PostProcessPipeline.cs"] + sorted((source / "Visualizers").glob("*.cs"))
     for path in files:
         name = path.stem.replace("Visualizer", "")
-        if wanted and name not in wanted:
+        if name in LEFT_OUT or wanted and name not in wanted:
             continue
         raw = strip_comments(path.read_text(encoding="utf-8-sig").replace("\r\n", "\n"))
         if name in FIXES:
@@ -548,7 +537,7 @@ def main():
     makers = "\n".join(f"std::unique_ptr<IAudioVisualizer> Make{n}();" for n in names)
     (out / "Registry.h").write_text(
         "// Written by scripts/port-xfiles-visualizers.py.\n#pragma once\n\n#include \"../AudioVisualizer.h\"\n\n#include <string_view>\n\n"
-        f"namespace XAmp::Visuals\n{{\n{makers}\n\n// The X-Files visualizer of this class name without its ending (`NightCity`), or null.\n"
+        f"namespace XAmp::Visuals\n{{\n{makers}\n\n// The X-Files visualizer of this class name without its ending (`NeonHarbor`), or null.\n"
         "std::unique_ptr<IAudioVisualizer> MakeXFilesVisualizer(std::string_view name);\n}\n", encoding="utf-8", newline="\n")
     tests = "\n".join(f"    if (name == \"{n}\")\n        return Make{n}();" for n in names)
     (out / "Registry.cpp").write_text(

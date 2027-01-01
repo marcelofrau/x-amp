@@ -69,8 +69,8 @@ void TestConfigRoundTripAndReset()
     using namespace XAmp::Core;
     Settings s;
     s.themeIdx = 3;
-    s.visMode = 50;
-    s.visFavoritesMask = (std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 50);
+    s.visMode = 35;
+    s.visFavoritesMask = (std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 35);
     s.visAutoCycleSec = 30;
     s.skinSmoothFilter = true;
     s.skinScalePct = 200;
@@ -94,8 +94,8 @@ void TestConfigRoundTripAndReset()
           ParseSettings("skin_scale_pct=150\n").skinScalePct == 150, "config keeps 1x and 1.5x skin sizes");
     Check(
         parsed.themeIdx == 3 &&
-        parsed.visMode == 50 &&
-        parsed.visFavoritesMask == ((std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 50)) &&
+        parsed.visMode == 35 &&
+        parsed.visFavoritesMask == ((std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 35)) &&
         parsed.visAutoCycleSec == 30 &&
         parsed.skinSmoothFilter &&
         parsed.skinScalePct == 200 &&
@@ -112,10 +112,17 @@ void TestConfigRoundTripAndReset()
 
     const auto older = ParseSettings("vis_mode=60\nvis_favorites=" +
         std::to_string((std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 12) | (std::uint64_t{ 1 } << 38)) + "\n");
-    Check(older.visMode == 55 && older.visFavoritesMask == ((std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 33)),
+    Check(older.visMode == 37 && older.visFavoritesMask == ((std::uint64_t{ 1 } << 4) | (std::uint64_t{ 1 } << 24)),
         "config moves visualizers saved under the first list");
     Check(ParseSettings("vis_mode=2\n").visMode == 2 && ParseSettings("vis_mode=15\n").visMode == 4,
         "config keeps the first visualizers and replaces the removed ones");
+
+    // Of the second list: Starfield; Neon Harbor (33) and Night City (32), which is gone.
+    const auto second = ParseSettings("vis_list=2\nvis_mode=55\nvis_favorites=" +
+        std::to_string((std::uint64_t{ 1 } << 33) | (std::uint64_t{ 1 } << 32)) + "\n");
+    Check(second.visMode == 37 && second.visFavoritesMask == (std::uint64_t{ 1 } << 24) &&
+          ParseSettings("vis_list=2\nvis_mode=32\n").visMode == 24,
+        "config moves visualizers saved under the second list");
 
     // Legacy alias + clamping
     const auto legacy = ParseSettings("nerd_font_notice_seen=1\r\nvolume=999\r\nbalance=-500\r\n");

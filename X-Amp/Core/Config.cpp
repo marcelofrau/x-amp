@@ -1,5 +1,6 @@
 #include "Config.h"
 
+#include <array>
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -93,8 +94,9 @@ std::string FormatFixed2(double value)
 }
 
 // Which list of visualizers `vis_mode` and `vis_favorites` count in. The first had 61, with 13 in places
-// 7 to 19 that are gone; eight others took places 7 to 14, and those after moved down by five.
-constexpr std::uint32_t kVisualizerList = 2;
+// 7 to 19 that are gone; eight others took places 7 to 14, and those after moved down by five. The second
+// had 56, and the third closes the gaps of the 18 taken out of it.
+constexpr std::uint32_t kVisualizerList = 3;
 
 std::uint32_t FromFirstList(std::uint32_t mode)
 {
@@ -105,6 +107,28 @@ std::uint32_t FromFirstList(std::uint32_t mode)
 std::uint64_t FavoritesFromFirstList(std::uint64_t mask)
 {
     return (mask & 0xFFu) | ((mask >> 20) << 15);
+}
+
+constexpr std::uint32_t kSecondListCount = 56;
+constexpr std::array<std::uint32_t, 18> kGoneFromSecondList = { 16, 17, 22, 23, 24, 26, 27, 28, 32, 34, 37, 38, 39, 40, 46, 49, 50, 51 };
+
+// One that is gone gives the one that followed it.
+std::uint32_t FromSecondList(std::uint32_t mode)
+{
+    const auto before = std::count_if(kGoneFromSecondList.begin(), kGoneFromSecondList.end(), [mode](std::uint32_t gone) { return gone < mode; });
+    return mode - static_cast<std::uint32_t>(before);
+}
+
+std::uint64_t FavoritesFromSecondList(std::uint64_t mask)
+{
+    std::uint64_t kept = 0;
+    for (std::uint32_t mode = 0; mode < kSecondListCount; ++mode)
+    {
+        const bool gone = std::find(kGoneFromSecondList.begin(), kGoneFromSecondList.end(), mode) != kGoneFromSecondList.end();
+        if (!gone && ((mask >> mode) & 1u) != 0)
+            kept |= std::uint64_t{ 1 } << FromSecondList(mode);
+    }
+    return kept;
 }
 }
 
@@ -336,10 +360,15 @@ Settings ParseSettings(std::string_view content, bool* outHadMalformedLines)
             malformed = true;
     }
 
-    if (visList < kVisualizerList)
+    if (visList < 2)
     {
         visMode = FromFirstList(visMode);
         s.visFavoritesMask = FavoritesFromFirstList(s.visFavoritesMask);
+    }
+    if (visList < 3)
+    {
+        visMode = FromSecondList(visMode);
+        s.visFavoritesMask = FavoritesFromSecondList(s.visFavoritesMask);
     }
     s.visMode = static_cast<std::uint8_t>(visMode % kVisualizerCount);
 

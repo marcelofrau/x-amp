@@ -50,57 +50,39 @@ enum class VisualizerMode : std::uint8_t
     PulsrP100 = 13,
     PulsrVapor = 14,
 
-    // --- X-Files Spectrum & Waves (15..24 — 10 visualizers) ---
+    // --- X-Files Spectrum & Waves (15..19 — 5 visualizers) ---
     XfRadialSpectrum = 15,
-    XfCircularRadialSpectrum = 16,
-    XfSpiralSpectrum = 17,
-    XfInvertedBars = 18,
-    XfIsometricEqualizer = 19,
-    XfWaveform = 20,
-    XfWaveformTunnel = 21,
-    XfThreeDWave = 22,
-    XfRetroOscilloscope = 23,
-    XfLissajous = 24,
+    XfInvertedBars = 16,
+    XfIsometricEqualizer = 17,
+    XfWaveform = 18,
+    XfWaveformTunnel = 19,
 
-    // --- X-Files Retro, Classic & Meters (25..31 — 7 visualizers) ---
-    XfAnalogVuMeter = 25,
-    XfClassicVuMeter = 26,
-    XfSynthwaveVuMeter = 27,
-    XfXbox360Boot = 28,
-    XfGeiss = 29,
-    XfPlasma = 30,
-    XfKaleidoscope = 31,
+    // --- X-Files Retro, Classic & Meters (20..23 — 4 visualizers) ---
+    XfAnalogVuMeter = 20,
+    XfGeiss = 21,
+    XfPlasma = 22,
+    XfKaleidoscope = 23,
 
-    // --- X-Files Particles, Ambient & Scenes (32..44 — 13 visualizers) ---
-    XfNightCity = 32,
-    XfNeonHarbor = 33,
-    XfCrystalCave = 34,
-    XfFireParticles = 35,
-    XfInfernoCore = 36,
-    XfParticleBurst = 37,
-    XfRipplePulse = 38,
-    XfFeedbackTrail = 39,
-    XfOrbitingCircles = 40,
-    XfNeonGlare = 41,
-    XfBokehDusk = 42,
-    XfFireflyBokeh = 43,
-    XfLightTrails = 44,
+    // --- X-Files Particles, Ambient & Scenes (24..30 — 7 visualizers) ---
+    XfNeonHarbor = 24,
+    XfFireParticles = 25,
+    XfInfernoCore = 26,
+    XfNeonGlare = 27,
+    XfBokehDusk = 28,
+    XfFireflyBokeh = 29,
+    XfLightTrails = 30,
 
-    // --- X-Files 3D, Tunnels & Terrains (45..55 — 11 visualizers) ---
-    XfThreeDOClassic = 45,
-    XfThreeDO = 46,
-    XfComanche = 47,
-    XfTerrainGenerator = 48,
-    XfLowPolyMountains = 49,
-    XfVoxelMatrix = 50,
-    XfVoxelCanyon = 51,
-    XfFloatingVoxelIsland = 52,
-    XfMirrorTunnel = 53,
-    XfRealTunnel = 54,
-    XfStarfield = 55,
+    // --- X-Files 3D, Tunnels & Terrains (31..37 — 7 visualizers) ---
+    XfThreeDOClassic = 31,
+    XfComanche = 32,
+    XfTerrainGenerator = 33,
+    XfFloatingVoxelIsland = 34,
+    XfMirrorTunnel = 35,
+    XfRealTunnel = 36,
+    XfStarfield = 37,
 };
 
-inline constexpr std::size_t kTotalVisualizers = 56;
+inline constexpr std::size_t kTotalVisualizers = 38;
 
 struct VisualizerMeta
 {
