@@ -53,4 +53,4 @@ jobs:
         body_path: RELEASE-NOTES.md
         files: artifact/*.zip
         draft: false
-        prerelease: false
+        prerelease: ${{ contains(github.ref_name, '-') }}
