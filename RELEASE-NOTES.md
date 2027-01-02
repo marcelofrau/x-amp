@@ -4,7 +4,7 @@
 
 ### Highlights
 - **Winamp Classic skins:** 30 included, and you can add your own `.wsz` files. Shown at 1x, 1.5x or 2x.
-- **38 visualizers:** 11 looks from pulsrweb, 23 from X-Files and 4 of its own, with categories, favorites, random pick and automatic switching.
+- **39 visualizers:** 11 looks from pulsrweb, 23 from X-Files and 5 of its own, with categories, favorites, random pick and automatic switching.
 - **Plays nearly everything:** MP3, FLAC, AAC, OGG, Opus, WAV, DSD and more, plus MP4, MKV and WebM video with subtitles and audio tracks.
 - **Made for the controller:** file browser, playlists, full screen and a 10-band equalizer with presets, all from the sofa.
 - **Picks up where you left off:** the playlist and your position are remembered.

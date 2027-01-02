@@ -80,9 +80,12 @@ enum class VisualizerMode : std::uint8_t
     XfMirrorTunnel = 35,
     XfRealTunnel = 36,
     XfStarfield = 37,
+
+    // Saved settings hold these numbers, so what is new goes last.
+    Emblem = 38,
 };
 
-inline constexpr std::size_t kTotalVisualizers = 38;
+inline constexpr std::size_t kTotalVisualizers = 39;
 
 struct VisualizerMeta
 {

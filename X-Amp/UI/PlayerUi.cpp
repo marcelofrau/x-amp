@@ -19,6 +19,7 @@
 
 namespace XAmp::UI
 {
+static_assert(Core::kDefaultVisualizerMode == static_cast<std::uint8_t>(VisualizerMode::XfIsometricEqualizer));
 namespace
 {
 std::string FormatMmSs(double seconds)
@@ -276,6 +277,13 @@ void PlayerUi::CycleThemeOrSkin(int step)
     }
 }
 
+bool PlayerUi::EmblemShown() const noexcept
+{
+    const bool showingVideo = m_preferVideoView && !m_lastVideoPath.empty();
+    return m_modal == ModalKind::About ||
+        (!showingVideo && static_cast<VisualizerMode>(m_settings.visMode % Core::kVisualizerCount) == VisualizerMode::Emblem);
+}
+
 bool PlayerUi::RightFlyoutOpen() const noexcept
 {
     return m_modal == ModalKind::MainMenu || m_modal == ModalKind::PlaylistActions ||
@@ -315,19 +323,51 @@ void PlayerUi::ShowToast(std::string text, bool isError, float durationSec)
     m_toastRemaining = durationSec;
 }
 
+void PlayerUi::SetAvailableUpdate(std::string tag)
+{
+    m_availableUpdate = std::move(tag);
+    ShowToast("Update " + m_availableUpdate + " available - see Preferences", false, 12.0f);
+}
+
 void PlayerUi::Initialize()
 {
+    const auto local = Platform::Logger::LocalFolderPath();
+    const auto pathUtf8 = [](const std::filesystem::path& path) {
+        return Platform::Win32FileSystem::WideToUtf8(path.wstring());
+    };
+    const bool firstRun = !local.empty() &&
+        !Platform::Win32FileSystem::FileExists(pathUtf8(local / "config.ini")) &&
+        !Platform::Win32FileSystem::FileExists(pathUtf8(local / "playlist.m3u8"));
     LoadPersistence();
     DiscoverSkins();
     if (!m_settings.skinName.empty())
         ApplyWinampSkinById(m_settings.skinName, false);
     PushSettingsToEngine();
 
-    if (m_playlist.Tracks().empty() && m_settings.autoLoadDemos)
+    bool welcomeAdded = false;
+    if (firstRun)
     {
-        const std::size_t count = m_playlist.LoadDemoTracks();
-        m_playlistDirty = true;
-        ShowToast(std::to_string(count) + " built-in demos ready — Press A to play", false, 4.5f);
+        ShowToast("D-Pad Left / Right: Change Visualizer", false, 8.0f);
+        constexpr auto kWelcomeFile = "winamp-it-really-whips-the-llamas-ass.mp3";
+        const auto source = std::filesystem::path(m_packagedSkinsDir).parent_path() / kWelcomeFile;
+        const auto destination = local / kWelcomeFile;
+        const auto audio = m_packagedSkinsDir.empty()
+            ? std::nullopt
+            : Platform::Win32FileSystem::ReadFileBytesFromApp(pathUtf8(source));
+        std::string error;
+        if (audio && Platform::Win32FileSystem::WriteTextFileAtomic(destination, *audio, &error) &&
+            m_playlist.AddFile(pathUtf8(destination), "Winamp - It Really Whips the Llama's Ass"))
+        {
+            m_playlistDirty = true;
+            SavePlaylist(true);
+            welcomeAdded = true;
+        }
+        else
+        {
+            Platform::Logger::Warn("playlist", "could not add welcome track: " + error);
+        }
+        // Persist first-run state immediately, even if the welcome file is unavailable.
+        SaveConfig(true);
     }
 
     if (!m_playlist.Tracks().empty())
@@ -347,6 +387,8 @@ void PlayerUi::Initialize()
         m_playlist.selectedIdx = startIdx;
         m_playlistScrollNeeded = true;
         PlayTrackAt(startIdx, autoPlay, startPos);
+        if (welcomeAdded)
+            m_firstRunAutoplay.Start();
     }
 
     SyncProbeSnapshot();
@@ -405,6 +447,8 @@ void PlayerUi::DrainProbeCommands()
 
     for (const auto& cmd : pending)
     {
+        if (cmd.kind <= ProbeCommandKind::Seek)
+            m_firstRunAutoplay.Cancel();
         switch (cmd.kind)
         {
         case ProbeCommandKind::PlayIndex:
@@ -624,6 +668,7 @@ void PlayerUi::PlayTrackAt(std::size_t index, bool autoPlay, double startPosSec)
     if (index >= m_playlist.Tracks().size())
         return;
 
+    m_firstRunAutoplay.Cancel();
     m_playlist.currentIdx = index;
     m_playlist.selectedIdx = index;
     m_playlistScrollNeeded = true;
@@ -1182,7 +1227,7 @@ void PlayerUi::HandleGlobalInput(
     {
         if (m_playlist.Tracks().empty())
         {
-            ShowToast("Playlist empty — Press Menu to open files or load demos");
+            ShowToast("Playlist empty — Press Menu to open files");
         }
         else if (!m_fullscreenStage && (!m_playlist.currentIdx || *m_playlist.currentIdx != m_playlist.selectedIdx))
         {
@@ -1334,6 +1379,7 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
             ManagePlaylist,
             Preferences,
             ImportXFiles,
+            About,
         };
         std::vector<MainAction> actions;
         actions.push_back(MainAction::OpenFiles);
@@ -1351,6 +1397,7 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
         actions.push_back(MainAction::Mute);
         actions.push_back(MainAction::Preferences);
         actions.push_back(MainAction::ImportXFiles);
+        actions.push_back(MainAction::About);
 
         const int rowCount = static_cast<int>(actions.size());
         if (m_mainMenuCursor >= rowCount)
@@ -1481,6 +1528,9 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
                 return;
             case MainAction::ImportXFiles:
                 if (pressA) OpenXFilesImport();
+                return;
+            case MainAction::About:
+                if (pressA) OpenAbout();
                 return;
             }
         }
@@ -1668,7 +1718,7 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
 
     case ModalKind::PlaylistActions:
     {
-        constexpr int kItemCount = 8;
+        constexpr int kItemCount = 7;
         if (pressMenu) { m_modal = ModalKind::None; return; }
         if (pressB) { m_modal = ModalKind::MainMenu; return; }
         if (up) m_menuCursor = (m_menuCursor + kItemCount - 1) % kItemCount;
@@ -1677,6 +1727,10 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
             ExecutePlaylistMenuItem(m_menuCursor);
         break;
     }
+
+    case ModalKind::About:
+        HandleAboutInput(pad, keys);
+        return;
 
     case ModalKind::XFilesImport:
         if (pressB || pressMenu) { CloseXFilesImport(); return; }
@@ -1690,7 +1744,7 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
 
     case ModalKind::Preferences:
     {
-        constexpr int kPrefRows = 15;
+        constexpr int kPrefRows = 14;
         if (pressB || pressMenu)
         {
             SaveConfig(true);
@@ -1749,13 +1803,6 @@ void PlayerUi::HandleModalInput(const Core::GamepadFrameState& pad, const KeyAct
             case 11: m_settings.rememberPosition = !m_settings.rememberPosition; break;
             case 12: m_settings.rememberPlaylist = !m_settings.rememberPlaylist; break;
             case 13:
-            {
-                const std::size_t added = m_playlist.LoadDemoTracks();
-                if (added > 0) m_playlistDirty = true;
-                ShowToast("Loaded " + std::to_string(added) + " demo track(s)");
-                break;
-            }
-            case 14:
                 m_modal = ModalKind::M0Diagnostics;
                 return;
             }
@@ -2359,6 +2406,13 @@ void PlayerUi::RenderPlaylistDock(
 
 void PlayerUi::RenderEqualizerOverlay(std::uint32_t width, std::uint32_t height, float scale)
 {
+    if (m_activeSkin && m_activeSkinTextureId != 0 &&
+        m_activeSkin->Sheet(Core::SkinSheet::EqMain).width >= 275 &&
+        m_activeSkin->Sheet(Core::SkinSheet::EqMain).height >= 293)
+    {
+        RenderWinampEqualizerOverlay(width, height, scale);
+        return;
+    }
     const Theme& theme = ActiveTheme();
     const float w = static_cast<float>(width);
     const float h = static_cast<float>(height);
@@ -2844,6 +2898,7 @@ void PlayerUi::RenderMainMenuFlyout(std::uint32_t width, std::uint32_t height, f
             ManagePlaylist,
             Preferences,
             ImportXFiles,
+            About,
         };
 
         struct MenuRow
@@ -2876,6 +2931,7 @@ void PlayerUi::RenderMainMenuFlyout(std::uint32_t width, std::uint32_t height, f
         rows.push_back({ MenuRowAction::Mute,           "Mute Audio",       m_settings.muted ? "MUTED" : "OFF", m_settings.muted, false });
         rows.push_back({ MenuRowAction::Preferences,    "Preferences",      "Settings  >", false, true });
         rows.push_back({ MenuRowAction::ImportXFiles,   "Import from X-Files", "Open  >", false, false });
+        rows.push_back({ MenuRowAction::About,          "About X-Amp",      "Credits  >", false, false });
 
         const float rowH = showVideoTracks ? 40.0f * scale : 44.0f * scale;
         const float rowGap = 5.0f * scale;
@@ -2924,6 +2980,7 @@ void PlayerUi::RenderMainMenuFlyout(std::uint32_t width, std::uint32_t height, f
                 case MenuRowAction::ManagePlaylist: m_modal = ModalKind::PlaylistActions; m_menuCursor = 0; break;
                 case MenuRowAction::Preferences: m_modal = ModalKind::Preferences; m_prefsCursor = 0; break;
                 case MenuRowAction::ImportXFiles: OpenXFilesImport(); break;
+                case MenuRowAction::About: OpenAbout(); break;
                 }
             }
             if (ImGui::IsItemHovered())
@@ -3374,16 +3431,7 @@ void PlayerUi::ExecutePlaylistMenuItem(int itemIndex)
         }
         m_modal = ModalKind::None;
         return;
-    case 6: // Load 12 Built-In Demos
-    {
-        const std::size_t added = m_playlist.LoadDemoTracks();
-        if (added > 0)
-            m_playlistDirty = true;
-        ShowToast("Loaded " + std::to_string(added) + " demo track(s)");
-        m_modal = ModalKind::None;
-        return;
-    }
-    case 7: // Save Playlist Now
+    case 6: // Save Playlist Now
         m_playlistDirty = true;
         SavePlaylist(true);
         ShowToast("Playlist saved");
@@ -3450,14 +3498,13 @@ void PlayerUi::RenderPlaylistMenuFlyout(std::uint32_t width, std::uint32_t heigh
             bool sectionBreakBefore;
         };
 
-        const std::array<PlRow, 8> rows = {{
+        const std::array<PlRow, 7> rows = {{
             { "Add File…",                  "ADD FILE >",  true,  false, false },
             { "Add Folder…",                "ADD DIR  >",  true,  false, false },
             { "Remove Selected Track",      "REM SEL",     false, true,  true  },
             { "Select Tracks to Remove…",   "MULTI-SEL",   true,  true,  false },
             { "Clear All Tracks",           "REM ALL",     false, true,  false },
             { "Sort Playlist (A–Z)",        "SORT",        false, false, true  },
-            { "Load 12 Built-In Demos",     "+12 DEMOS",   false, false, false },
             { "Save Playlist Now",          "SAVE M3U8",   false, false, false },
         }};
 
@@ -3606,6 +3653,16 @@ void PlayerUi::RenderLegendFooter(
             { XboxGlyph::B, "Cancel" },
         }};
         DrawGamepadLegendBar(draw, min, max, kHints, "VISUALIZERS", theme, scale);
+        return;
+    }
+    if (m_modal == ModalKind::About)
+    {
+        constexpr std::array<LegendHint, 3> kHints = {{
+            { XboxGlyph::DPadUD, "Scroll" },
+            { XboxGlyph::A, "Play / Pause" },
+            { XboxGlyph::B, "Back" },
+        }};
+        DrawGamepadLegendBar(draw, min, max, kHints, "ABOUT", theme, scale);
         return;
     }
     if (m_modal == ModalKind::XFilesImport)
@@ -4109,7 +4166,6 @@ void PlayerUi::RenderActiveModal(
             { "Auto Resume", m_settings.autoResume ? "ON" : "OFF" },
             { "Remember Position", m_settings.rememberPosition ? "ON" : "OFF" },
             { "Remember Playlist", m_settings.rememberPlaylist ? "ON" : "OFF" },
-            { "Load 12 Built-in Demos", "PRESS A" },
             { "Controller Diagnostics (M0)", "OPEN >" },
         };
 
@@ -4141,8 +4197,10 @@ void PlayerUi::RenderActiveModal(
                     rows[i].second.c_str());
             }
 
-            const std::string footer = "X-Amp v" + std::string(Core::kAppVersionString) +
-                "  |  " + Core::TruncateMiddle(Platform::Logger::LocalFolderPath().string(), 50);
+            const std::string footer = m_availableUpdate.empty()
+                ? "X-Amp v" + std::string(Core::kAppVersionString) +
+                    "  |  " + Core::TruncateMiddle(Platform::Logger::LocalFolderPath().string(), 50)
+                : "Update " + m_availableUpdate + ": github.com/marcelofrau/x-amp/releases";
             dl->AddText({ pos.x + 20.0f * scale, pos.y + size.y - 30.0f * scale }, theme.textMuted.ToImU32(1.0f), footer.c_str());
         }
         ImGui::End();
@@ -4253,7 +4311,7 @@ void PlayerUi::UpdateAndRender(
     }
 
     // Skip VisualFx particle/aurora updates completely during video playback!
-    if (!snap.hasVideo || !m_preferVideoView)
+    if (!snap.hasVideo || !m_preferVideoView || m_modal == ModalKind::About)
         m_fx.Update(deltaSeconds, m_engine.Analyzer(), snap.state == Audio::PlaybackState::Playing);
     UpdateDeckPressAnim(deltaSeconds);
     if (m_pendingSeekTimer > 0.0f)
@@ -4292,6 +4350,15 @@ void PlayerUi::UpdateAndRender(
         keys.toggleFullscreen || keys.toggleEqOverlay || keys.openBrowser || keys.openPrefs ||
         pointerMoved || diagCtx.pointerDown;
 
+    // Let explicit playback controls take precedence over the first-run timer.
+    if (keys.accept || keys.back || keys.playPause || keys.stopPlayback ||
+        keys.prevTrack || keys.nextTrack || diagCtx.pointerDown ||
+        Core::HasButton(pad.pressed, Core::GamepadButton::A) ||
+        Core::HasButton(pad.pressed, Core::GamepadButton::B) ||
+        Core::HasButton(pad.pressed, Core::GamepadButton::LeftShoulder) ||
+        Core::HasButton(pad.pressed, Core::GamepadButton::RightShoulder))
+        m_firstRunAutoplay.Cancel();
+
     // Prevent the same-frame press that OPENED a modal (e.g. Menu button opening MainMenu)
     // from immediately being processed by HandleModalInput and closing it on the very same frame!
     const ModalKind modalBeforeGlobal = m_modal;
@@ -4299,6 +4366,10 @@ void PlayerUi::UpdateAndRender(
         HandleGlobalInput(pad, keys, snap, deltaSeconds);
     if (modalBeforeGlobal != ModalKind::None && m_modal != ModalKind::None)
         HandleModalInput(pad, keys);
+
+    if (m_firstRunAutoplay.Advance(deltaSeconds) &&
+        m_playlist.CurrentTrack() && snap.state != Audio::PlaybackState::Error)
+        m_engine.Play();
 
     if (m_modal != m_lastModal)
     {
@@ -4367,6 +4438,15 @@ void PlayerUi::UpdateAndRender(
     const float h = static_cast<float>(height);
     const float legendH = std::clamp(48.0f * uiScale, 38.0f, 58.0f);
     const float mainH = std::max(240.0f, h - legendH);
+
+    // Covers the whole window, so the player underneath is not drawn.
+    if (m_modal == ModalKind::About)
+    {
+        RenderAbout(deltaSeconds, w, h, uiScale);
+        RenderLegendFooter(ImGui::GetForegroundDrawList(), { 0.0f, mainH }, { w, h }, snap, uiScale);
+        RenderToastOverlay(ImGui::GetForegroundDrawList(), width, uiScale);
+        return;
+    }
 
     // Smoothly interpolate from 2/3 Left + 1/3 Right split -> 100% edge-to-edge Fullscreen cinema
     const float dockPad = 10.0f * uiScale;

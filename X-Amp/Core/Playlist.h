@@ -89,7 +89,7 @@ public:
     std::optional<std::size_t> currentIdx;
     std::size_t selectedIdx = 0;
     bool shuffle = false;
-    RepeatMode repeat = RepeatMode::All;
+    RepeatMode repeat = RepeatMode::Off;
 
 private:
     std::vector<Track> m_tracks;

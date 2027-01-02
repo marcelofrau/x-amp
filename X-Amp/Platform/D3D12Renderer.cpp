@@ -4,6 +4,7 @@
 
 #include <imgui.h>
 #include <imgui_impl_dx12.h>
+#include <wincodec.h>
 
 #include <algorithm>
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace XAmp::Platform
 {
@@ -145,6 +147,7 @@ void D3D12Renderer::Shutdown()
     }
 
     ReleaseSkinResources();
+    m_pictures = {};
     ReleaseVideoResources();
     ReleaseRenderTargets();
     for (FrameResources& frame : m_frames)
@@ -588,6 +591,88 @@ std::uintptr_t D3D12Renderer::UpdateSkinAtlas(
     return m_skinTextureId;
 }
 
+void D3D12Renderer::ClearPictures()
+{
+    if (!m_device)
+        return;
+    WaitForGpu();
+    m_pictures = {};
+}
+
+std::uintptr_t D3D12Renderer::LoadPicture(std::uint32_t index, const std::filesystem::path& path)
+{
+    if (!m_device || index >= kPictureCount)
+        return 0;
+
+    try
+    {
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> source;
+        ComPtr<IWICFormatConverter> converter;
+        CheckHr(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)), "Create WIC factory");
+        CheckHr(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder), "Open picture");
+        CheckHr(decoder->GetFrame(0, &source), "Read picture");
+        CheckHr(wic->CreateFormatConverter(&converter), "CreateFormatConverter");
+        CheckHr(converter->Initialize(source.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom), "Convert picture");
+        UINT width = 0;
+        UINT height = 0;
+        CheckHr(converter->GetSize(&width, &height), "Get picture size");
+
+        Picture picture;
+        D3D12_RESOURCE_DESC texDesc{};
+        texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        texDesc.Width = width;
+        texDesc.Height = height;
+        texDesc.DepthOrArraySize = 1;
+        texDesc.MipLevels = 1;
+        texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        texDesc.SampleDesc.Count = 1;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        CheckHr(m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texDesc,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&picture.texture)), "Create picture texture");
+
+        UINT64 totalBytes = 0;
+        m_device->GetCopyableFootprints(&texDesc, 0, 1, 0, &picture.footprint, nullptr, nullptr, &totalBytes);
+        D3D12_RESOURCE_DESC upDesc{};
+        upDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        upDesc.Width = totalBytes;
+        upDesc.Height = 1;
+        upDesc.DepthOrArraySize = 1;
+        upDesc.MipLevels = 1;
+        upDesc.SampleDesc.Count = 1;
+        upDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+        CheckHr(m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &upDesc,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&picture.upload)), "Create picture upload");
+
+        std::uint8_t* mapped = nullptr;
+        const D3D12_RANGE readRange{ 0, 0 };
+        CheckHr(picture.upload->Map(0, &readRange, reinterpret_cast<void**>(&mapped)), "Map picture upload");
+        const HRESULT copied = converter->CopyPixels(
+            nullptr, picture.footprint.Footprint.RowPitch, static_cast<UINT>(totalBytes), mapped);
+        picture.upload->Unmap(0, nullptr);
+        CheckHr(copied, "Decode picture");
+
+        const std::uint32_t slot = 4u + index;
+        auto cpuHandle = m_srvHeap->GetCPUDescriptorHandleForHeapStart();
+        cpuHandle.ptr += static_cast<SIZE_T>(m_srvIncrement) * slot;
+        m_device->CreateShaderResourceView(picture.texture.Get(), nullptr, cpuHandle);
+        auto gpuHandle = m_srvHeap->GetGPUDescriptorHandleForHeapStart();
+        gpuHandle.ptr += static_cast<UINT64>(m_srvIncrement) * slot;
+
+        picture.pendingCopy = true;
+        m_pictures[index] = std::move(picture);
+        return static_cast<std::uintptr_t>(gpuHandle.ptr);
+    }
+    catch (const std::exception& e)
+    {
+        Logger::Warn("d3d12", "could not load " + path.filename().string() + ": " + e.what());
+        return 0;
+    }
+}
+
 void D3D12Renderer::Resize(std::uint32_t width, std::uint32_t height)
 {
     width = std::max(1u, width);
@@ -681,6 +766,26 @@ HRESULT D3D12Renderer::EndFrame()
         m_hasPendingSkinCopy = false;
     }
 
+    for (Picture& picture : m_pictures)
+    {
+        if (!picture.pendingCopy)
+            continue;
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource = picture.upload.Get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src.PlacedFootprint = picture.footprint;
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource = picture.texture.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        m_commandList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        const auto toSrv = TransitionBarrier(
+            picture.texture.Get(),
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        m_commandList->ResourceBarrier(1, &toSrv);
+        picture.pendingCopy = false;
+    }
+
     if (frame.hasPendingVideoCopy && m_videoTexture && frame.videoUpload)
     {
         if (m_videoTexState != D3D12_RESOURCE_STATE_COPY_DEST)
@@ -766,5 +871,33 @@ void D3D12Renderer::WaitForGpu()
     const std::uint64_t value = m_nextFenceValue++;
     CheckHr(m_queue->Signal(m_fence.Get(), value), "Signal GPU fence");
     WaitForFence(value);
+}
+
+bool D3D12Renderer::BeginBackgroundTrim()
+{
+    m_backgroundTrimFence = 0;
+    if (!m_queue || !m_fence)
+        return false;
+    const auto value = m_nextFenceValue++;
+    if (FAILED(m_queue->Signal(m_fence.Get(), value)))
+        return false;
+    m_backgroundTrimFence = value;
+    return true;
+}
+
+bool D3D12Renderer::TryBackgroundTrim()
+{
+    if (!m_backgroundTrimFence || !m_fence)
+        return false;
+    const auto completed = m_fence->GetCompletedValue();
+    // UINT64_MAX denotes device removal, not successful completion.
+    if (completed == UINT64_MAX || completed < m_backgroundTrimFence)
+        return false;
+    m_backgroundTrimFence = 0;
+    ReleaseVideoResources();
+    ReleaseSkinResources();
+    m_pictures = {};
+    Logger::Info("d3d12", "background trim released video and skin GPU resources");
+    return true;
 }
 }

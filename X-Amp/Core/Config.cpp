@@ -156,6 +156,7 @@ Settings ParseSettings(std::string_view content, bool* outHadMalformedLines)
     bool malformed = false;
     std::uint32_t visList = 1;
     std::uint32_t visMode = s.visMode;
+    bool hasVisMode = false;
 
     std::size_t pos = 0;
     while (pos <= content.size())
@@ -214,6 +215,7 @@ Settings ParseSettings(std::string_view content, bool* outHadMalformedLines)
         else if (key == "vis_mode")
         {
             visMode = ParseInt<std::uint32_t>(val, visMode, ok);
+            hasVisMode = hasVisMode || ok;
         }
         else if (key == "vis_favorites")
         {
@@ -362,12 +364,14 @@ Settings ParseSettings(std::string_view content, bool* outHadMalformedLines)
 
     if (visList < 2)
     {
-        visMode = FromFirstList(visMode);
+        if (hasVisMode)
+            visMode = FromFirstList(visMode);
         s.visFavoritesMask = FavoritesFromFirstList(s.visFavoritesMask);
     }
     if (visList < 3)
     {
-        visMode = FromSecondList(visMode);
+        if (hasVisMode)
+            visMode = FromSecondList(visMode);
         s.visFavoritesMask = FavoritesFromSecondList(s.visFavoritesMask);
     }
     s.visMode = static_cast<std::uint8_t>(visMode % kVisualizerCount);

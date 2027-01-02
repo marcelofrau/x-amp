@@ -1,4 +1,5 @@
 #include "Visualizers.h"
+#include "EmblemScene.h"
 
 #include <algorithm>
 #include <array>
@@ -496,6 +497,9 @@ constexpr std::array<VisualizerMeta, kTotalVisualizers> kVisualizerRegistry = {{
       "Textured cylindrical warp tunnel with curving camera path & neon ribs" },
     { VisualizerMode::XfStarfield, "starfield", "Starfield", "STR", "X-Files", VisualizerCategory::ThreeDTerrain,
       "Deep-space hyperspace star warp with pulsar spectrum aperture & comets" },
+
+    { VisualizerMode::Emblem, "emblem", "Emblem", "EMB", "X-Amp", VisualizerCategory::XAmp,
+      "X-Amp's pulsing emblem over live meters, with spiked balls around it" },
 }};
 
 VisualPainter g_painter;
@@ -575,6 +579,12 @@ void RenderVisualizerStage(
             draw->AddImage(reinterpret_cast<ImTextureID>(texture), min, max);
             return;
         }
+    }
+
+    if (mode == VisualizerMode::Emblem)
+    {
+        RenderEmblemScene(draw, max, { 0.5f, 0.70f, 1.2f, 1.25f }, analyzer, fx, fx.timeSec + 10.0f, scale);
+        return;
     }
 
     fx.RenderBackdropFx(draw, min, max, theme, mode != VisualizerMode::Waterfall, scale);

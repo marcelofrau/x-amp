@@ -1,5 +1,7 @@
 add_executable(X-Amp.Tests
     Tests.cpp
+    LoggerStub.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Platform/Win32FileSystem.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/BrowserModel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/BrowserModel.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Core/Config.cpp"
@@ -31,6 +33,8 @@ target_include_directories(X-Amp.Tests PRIVATE
 )
 target_compile_definitions(X-Amp.Tests PRIVATE
     XAMP_ASSETS_SKINS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../X-Amp/Assets/skins"
+    NOMINMAX
 )
 target_compile_features(X-Amp.Tests PRIVATE cxx_std_20)
 target_compile_options(X-Amp.Tests PRIVATE /W4 /EHsc)
+target_link_libraries(X-Amp.Tests PRIVATE windowsapp)

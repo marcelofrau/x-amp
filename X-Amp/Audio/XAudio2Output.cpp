@@ -41,7 +41,8 @@ bool XAudio2Output::Initialize()
 
     m_xaudio->RegisterForCallbacks(this);
 
-    hr = m_xaudio->CreateMasteringVoice(&m_masteringVoice);
+    hr = m_xaudio->CreateMasteringVoice(&m_masteringVoice, XAUDIO2_DEFAULT_CHANNELS,
+        XAUDIO2_DEFAULT_SAMPLERATE, 0, nullptr, nullptr, AudioCategory_Media);
     if (FAILED(hr))
     {
         Platform::Logger::Error("audio", "CreateMasteringVoice failed (" + HrString(hr) + ")");
@@ -78,7 +79,7 @@ bool XAudio2Output::Initialize()
         "audio",
         "XAudio2 initialized mastering=" + std::to_string(masterDetails.InputSampleRate) + "Hz/" +
         std::to_string(masterDetails.InputChannels) + "ch source=48000Hz/2ch/f32 pool=" +
-        std::to_string(kPoolSize) + "x10ms");
+        std::to_string(kPoolSize) + "x10ms category=AudioCategory_Media source=explicit");
     return true;
 }
 

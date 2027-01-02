@@ -3,6 +3,7 @@
 #include "Audio/AudioEngine.h"
 #include "Core/BrowserModel.h"
 #include "Core/Config.h"
+#include "Core/FirstRunAutoplay.h"
 #include "Core/GamepadLogic.h"
 #include "Core/Playlist.h"
 #include "Core/WinampSkin.h"
@@ -35,6 +36,7 @@ enum class ModalKind : std::uint8_t
     M0Diagnostics,
     XFilesImport,
     VisualizerPicker,
+    About,
 };
 
 struct VideoSurfaceInfo
@@ -81,6 +83,7 @@ public:
     void FlushPersistenceSync();
     void OnSuspend();
     void OnResume();
+    void SetAvailableUpdate(std::string tag);
 
     void UpdateAndRender(
         const M0OverlayContext& diagCtx,
@@ -99,6 +102,9 @@ public:
     [[nodiscard]] bool ConsumeSkinAtlasDirty() noexcept;
     [[nodiscard]] const Core::WinampSkin* ActiveWinampSkin() const noexcept;
     void SetSkinAtlasTextureId(std::uintptr_t textureId) noexcept;
+
+    // Whether the About screen or the Emblem visualizer is up and needs its pictures.
+    [[nodiscard]] bool EmblemShown() const noexcept;
 
     // Thread-safe hooks for Platform::ProbeServer
     struct ProbeUiState
@@ -161,6 +167,10 @@ private:
     void PollXFilesImport();
     void RenderXFilesImport(float width, float height, float scale);
 
+    void OpenAbout();
+    void HandleAboutInput(const Core::GamepadFrameState& pad, const KeyActions& keys);
+    void RenderAbout(float dt, float width, float height, float scale);
+
     void OpenVisualizerPicker();
     void HandleVisualizerPickerInput(const Core::GamepadFrameState& pad, const KeyActions& keys);
     void RenderVisualizerPicker(std::uint32_t width, std::uint32_t height, float scale);
@@ -210,6 +220,7 @@ private:
     bool DrawWinampPlaylistChrome(ImDrawList* draw, ImVec2 min, ImVec2 max, float winampScale, ImVec2& outListMin, ImVec2& outListMax) const;
     void RenderPlaylistDock(ImDrawList* draw, ImVec2 min, ImVec2 max, const Audio::PlaybackSnapshot& snap, float scale);
     void RenderEqualizerOverlay(std::uint32_t width, std::uint32_t height, float scale);
+    void RenderWinampEqualizerOverlay(std::uint32_t width, std::uint32_t height, float scale);
     void RenderMainMenuFlyout(std::uint32_t width, std::uint32_t height, float scale);
     void RenderAudioTracksFlyout(std::uint32_t width, std::uint32_t height, float scale);
     void RenderSubtitleTracksFlyout(std::uint32_t width, std::uint32_t height, float scale);
@@ -243,6 +254,14 @@ private:
     std::int32_t m_importAfterId = 0;
     std::string m_importCaller;
     std::string m_importMessage;
+    struct AboutState
+    {
+        float time = 0.0f;
+        float scroll = 0.0f;
+        float scrollTarget = 0.0f;
+        float autoScrollWait = 0.0f;
+    };
+    AboutState m_about{};
     int m_eqCursor = 0; // 0=PRE, 1..10=bands 0..9
     bool m_playlistScrollNeeded = true;
     bool m_browserScrollNeeded = false;
@@ -280,6 +299,7 @@ private:
     float m_triggerRepeatTimer = 0.0f;
     double m_pendingSeekPos = 0.0;
     float m_pendingSeekTimer = 0.0f;
+    Core::FirstRunAutoplay m_firstRunAutoplay;
     float m_volAccum = 0.0f;
     float m_balAccum = 0.0f;
     float m_marqueeOffset = 0.0f;
@@ -320,6 +340,7 @@ private:
     float m_stageFlash = 0.0f;
     float m_toastAlpha = 0.0f;
     std::string m_toastText;
+    std::string m_availableUpdate;
     bool m_toastIsError = false;
     float m_toastRemaining = 0.0f;
 

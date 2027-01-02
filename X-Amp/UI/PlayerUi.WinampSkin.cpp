@@ -1,6 +1,7 @@
 #include "PlayerUi.h"
 
 #include "Core/Formats.h"
+#include "Core/Dsp/Equalizer.h"
 #include "WinampWidgets.h"
 
 #include <imgui.h>
@@ -40,6 +41,109 @@ bool DrawSkinRect(
     return true;
 }
 } // namespace
+
+void PlayerUi::RenderWinampEqualizerOverlay(std::uint32_t width, std::uint32_t height, float scale)
+{
+    const Core::WinampSkin& skin = *m_activeSkin;
+    const std::uintptr_t tex = m_activeSkinTextureId;
+    const Theme& theme = ActiveTheme();
+    const float s = std::min({ static_cast<float>(width) * 0.88f / 275.0f,
+        static_cast<float>(height) * 0.68f / 116.0f, 3.2f * scale });
+    const ImVec2 size{ 275.0f * s, 116.0f * s };
+    const ImVec2 origin{ (static_cast<float>(width) - size.x) * 0.5f,
+        (static_cast<float>(height) - size.y) * 0.48f };
+
+    ImGui::SetNextWindowPos(origin, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+    if (ImGui::Begin("##WinampEqOverlay", nullptr, flags))
+    {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        auto point = [&](float x, float y) { return ImVec2{ origin.x + x * s, origin.y + y * s }; };
+        auto blit = [&](int sx, int sy, int sw, int sh, float x, float y) {
+            DrawSkinRect(draw, skin, tex, Core::SkinSheet::EqMain, sx, sy, sw, sh,
+                point(x, y), point(x + static_cast<float>(sw), y + static_cast<float>(sh)));
+        };
+        auto button = [&](const char* id, float x, float y, float w, float h) {
+            ImGui::SetCursorScreenPos(point(x, y));
+            return ImGui::InvisibleButton(id, { w * s, h * s });
+        };
+
+        blit(0, 0, 275, 116, 0, 0);
+        blit(0, 134, 275, 14, 0, 0);
+        blit(0, 116, 9, 9, 264, 3);
+        if (button("##SkinEqClose", 264, 3, 9, 9))
+        {
+            SaveConfig(false);
+            m_modal = ModalKind::None;
+        }
+
+        blit(m_settings.eqEnabled ? 69 : 10, 119, 26, 12, 14, 18);
+        if (button("##SkinEqOn", 14, 18, 26, 12))
+        {
+            m_settings.eqEnabled = !m_settings.eqEnabled;
+            PushSettingsToEngine();
+            m_configDirty = true;
+        }
+        blit(224, 164, 44, 12, 217, 18);
+        if (button("##SkinEqPreset", 217, 18, 44, 12))
+        {
+            const auto presets = Core::Dsp::EqPresets();
+            m_settings.eqPreset = (m_settings.eqPreset + 1) % presets.size();
+            m_settings.eqPreamp = presets[m_settings.eqPreset].preamp;
+            m_settings.eqBands = presets[m_settings.eqPreset].gains;
+            PushSettingsToEngine();
+            m_configDirty = true;
+            ShowToast(std::string("EQ Preset: ") + presets[m_settings.eqPreset].name);
+        }
+
+        blit(0, 294, 113, 19, 86, 17);
+        const auto curve = m_engine.EqCurvePreview();
+        ImVec2 previous{};
+        for (int i = 0; i <= 56; ++i)
+        {
+            const float t = static_cast<float>(i) / 56.0f;
+            const float frequency = std::exp(std::log(40.0f) + (std::log(18000.0f) - std::log(40.0f)) * t);
+            const float db = curve.EvaluateCurveDb(frequency);
+            const ImVec2 next = point(87.0f + t * 110.0f, std::clamp(26.0f - db * 0.58f, 18.0f, 34.0f));
+            if (i > 0)
+                draw->AddLine(previous, next, m_settings.eqEnabled ? theme.lcdAccent.ToImU32() : theme.textMuted.ToImU32(), std::max(1.0f, s * 0.5f));
+            previous = next;
+        }
+
+        for (int i = 0; i < 11; ++i)
+        {
+            const float x = i == 0 ? 21.0f : 78.0f + static_cast<float>(i - 1) * 18.0f;
+            float& gain = i == 0 ? m_settings.eqPreamp : m_settings.eqBands[static_cast<std::size_t>(i - 1)];
+            const float value = std::clamp((gain + 12.0f) / 24.0f, 0.0f, 1.0f);
+            const int frame = std::clamp(static_cast<int>(std::lround(value * 27.0f)), 0, 27);
+            blit(13 + (frame % 14) * 15, 164 + (frame / 14) * 65, 14, 63, x, 38);
+            char id[32]{};
+            std::snprintf(id, sizeof(id), "##SkinEqBand%d", i);
+            button(id, x, 38, 14, 63);
+            const bool active = ImGui::IsItemActive();
+            if (active && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                m_eqCursor = i;
+                const float y = (ImGui::GetIO().MousePos.y - origin.y) / s;
+                const float newGain = (1.0f - std::clamp((y - 43.5f) / 51.0f, 0.0f, 1.0f)) * 24.0f - 12.0f;
+                if (std::abs(newGain - gain) > 0.01f)
+                {
+                    gain = newGain;
+                    PushSettingsToEngine();
+                    m_configDirty = true;
+                }
+            }
+            const float thumbY = 38.0f + (1.0f - std::clamp((gain + 12.0f) / 24.0f, 0.0f, 1.0f)) * 51.0f;
+            blit(0, active ? 176 : 164, 11, 11, x + 1.0f, thumbY);
+            if (m_eqCursor == i)
+                draw->AddRect(point(x - 1.0f, 37), point(x + 15.0f, 102),
+                    theme.lcdAccent.ToImU32(0.9f), 0.0f, 0, std::max(1.0f, s * 0.5f));
+        }
+    }
+    ImGui::End();
+}
 
 void PlayerUi::RenderWinampClassicDeck(
     ImDrawList* draw,

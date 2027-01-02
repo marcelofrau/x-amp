@@ -10,10 +10,15 @@
 
 **[Download the latest version](https://github.com/marcelofrau/x-amp/releases)**
 
+X-Amp checks GitHub for newer published releases (including beta releases) at
+startup. If one is available, a notification appears and its version and the
+releases page remain visible in Preferences. The check requires internet access;
+updates are downloaded and installed manually.
+
 ## What it does
 
 - **Plays your music and videos** from USB drives and the console's own storage.
-- **38 visualizers** that move to the sound, with favorites and automatic switching.
+- **39 visualizers** that move to the sound, with favorites and automatic switching.
 - **Winamp skins:** 30 are included, and you can add your own `.wsz` files. There are six built-in themes too.
 - **10-band equalizer** with presets.
 - **Playlists** that are remembered, along with where you stopped.
@@ -64,7 +69,7 @@ Your console must be in [Developer Mode](https://learn.microsoft.com/windows/uwp
 2. Press **Menu** and choose **Open Files / USB**.
 3. Go to a folder. **A** opens it or plays a file; **X** adds a file or a whole folder to the playlist.
 
-No music at hand? **Menu > Preferences > Load 12 Built-in Demos**.
+On a fresh installation, a welcome track is added to the playlist.
 
 ## Controls
 
@@ -107,6 +112,7 @@ You need Visual Studio 2022 with the C++ and UWP tools, and PowerShell 7.
 ```powershell
 pwsh ./scripts/build.ps1 -Configuration Release   # build and run the tests
 pwsh ./scripts/package.ps1                        # make the installer
+pwsh ./scripts/run.ps1                            # register and launch locally (Developer Mode)
 ```
 
 See [Build](docs/BUILD.md), [Xbox deployment](docs/DEPLOY-XBOX.md) and the rest of the [documentation](docs/README.md).

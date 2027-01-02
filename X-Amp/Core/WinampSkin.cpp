@@ -1015,6 +1015,17 @@ std::vector<SkinSprite> ClassicSpriteRects()
     add(SkinSheet::Pledit, 0, 72, 125, 38);
     add(SkinSheet::Pledit, 126, 72, 150, 38);
     add(SkinSheet::Pledit, 179, 0, 25, 38);
+    add(SkinSheet::EqMain, 0, 0, 275, 116);
+    add(SkinSheet::EqMain, 0, 134, 275, 14);
+    add(SkinSheet::EqMain, 0, 116, 9, 9);
+    add(SkinSheet::EqMain, 10, 119, 26, 12);
+    add(SkinSheet::EqMain, 69, 119, 26, 12);
+    add(SkinSheet::EqMain, 224, 164, 44, 12);
+    add(SkinSheet::EqMain, 0, 164, 11, 11);
+    add(SkinSheet::EqMain, 0, 176, 11, 11);
+    add(SkinSheet::EqMain, 0, 294, 113, 19);
+    for (int i = 0; i < 28; ++i)
+        add(SkinSheet::EqMain, 13 + (i % 14) * 15, 164 + (i / 14) * 65, 14, 63);
     return out;
 }
 
@@ -1181,7 +1192,7 @@ bool LoadWinampSkinFromBytes(
 
     DeriveChassisPalette(images, present, outSkin.palette);
 
-    for (const SkinSheet sheet : { SkinSheet::Main, SkinSheet::Titlebar })
+    for (const SkinSheet sheet : { SkinSheet::Main, SkinSheet::Titlebar, SkinSheet::EqMain })
     {
         const auto idx = static_cast<std::size_t>(sheet);
         if (present[idx])

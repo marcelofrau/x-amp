@@ -2,12 +2,14 @@
 #include "Core/Formats.h"
 #include "Core/PerfMetrics.h"
 #include "Core/ProbeHelpers.h"
+#include "Core/ReleaseVersion.h"
 #include "Core/Version.h"
 #include "Platform/D3D12Renderer.h"
 #include "Platform/GamepadInput.h"
 #include "Platform/Logger.h"
 #include "Platform/ProbeServer.h"
 #include "Platform/Win32FileSystem.h"
+#include "UI/EmblemScene.h"
 #include "UI/PlayerUi.h"
 #include "UI/Visualizers.h"
 
@@ -18,13 +20,18 @@
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Graphics.Display.h>
+#include <winrt/Windows.Media.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.System.Display.h>
 #include <winrt/Windows.System.Profile.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Input.h>
+#include <winrt/Windows.Web.Http.h>
+#include <winrt/Windows.Web.Http.Headers.h>
 
 #include <algorithm>
 #include <cfloat>
@@ -52,8 +59,42 @@ namespace ApplicationModel = winrt::Windows::ApplicationModel;
 namespace Core = winrt::Windows::ApplicationModel::Core;
 namespace Display = winrt::Windows::Graphics::Display;
 namespace Profile = winrt::Windows::System::Profile;
+namespace Media = winrt::Windows::Media;
 namespace System = winrt::Windows::System;
 namespace UI = winrt::Windows::UI::Core;
+
+winrt::Windows::Foundation::IAsyncOperation<winrt::hstring> CheckPublishedUpdateAsync()
+{
+    const auto cancellation = co_await winrt::get_cancellation_token();
+    cancellation.enable_propagation();
+    co_await winrt::resume_background();
+    winrt::Windows::Web::Http::HttpClient client;
+    client.DefaultRequestHeaders().TryAppendWithoutValidation(L"User-Agent", L"X-Amp-update-check");
+    client.DefaultRequestHeaders().TryAppendWithoutValidation(L"Accept", L"application/vnd.github+json");
+    const auto json = co_await client.GetStringAsync(winrt::Windows::Foundation::Uri(
+        L"https://api.github.com/repos/marcelofrau/x-amp/releases?per_page=30"));
+    const auto releases = winrt::Windows::Data::Json::JsonArray::Parse(json);
+    std::array<std::uint32_t, 4> newest{
+        XAmp::Core::kVersionMajor, XAmp::Core::kVersionMinor,
+        XAmp::Core::kVersionPatch, XAmp::Core::kVersionBuild };
+    winrt::hstring newestTag;
+    for (const auto& value : releases)
+    {
+        if (value.ValueType() != winrt::Windows::Data::Json::JsonValueType::Object)
+            continue;
+        const auto release = value.GetObject();
+        if (release.GetNamedBoolean(L"draft", true))
+            continue;
+        const auto tag = release.GetNamedString(L"tag_name", L"");
+        const auto parsed = XAmp::Core::ParseReleaseVersion(winrt::to_string(tag));
+        if (parsed && *parsed > newest)
+        {
+            newest = *parsed;
+            newestTag = tag;
+        }
+    }
+    co_return newestTag;
+}
 
 constexpr ImWchar kGlyphRanges[] = {
     0x0020, 0x024F,
@@ -144,6 +185,7 @@ public:
                 ReleaseDisplayKeepAwake();
             }
             Platform::Logger::Info("app", m_visible ? "window visible" : "window hidden");
+            LogLifecycleSnapshot(m_visible ? "window_visible" : "window_hidden");
         });
 
         window.Activated([this](auto&&, const UI::WindowActivatedEventArgs& args) {
@@ -161,6 +203,7 @@ public:
             {
                 ImGui::GetIO().AddFocusEvent(true);
             }
+            LogLifecycleSnapshot(active ? "window_focused" : "window_unfocused");
         });
 
         window.Closed([this](auto&&, auto&&) {
@@ -221,6 +264,7 @@ public:
                 " device_family=" + m_deviceFamily +
                 " arch=x64 formats=" + std::to_string(XAmp::Core::AllFormats().size()) +
                 " local_folder=\"" + Platform::Logger::LocalFolderPath().string() + "\"");
+            RegisterLifecycleDiagnostics();
         }
         catch (const winrt::hresult_error& error)
         {
@@ -259,6 +303,9 @@ public:
             {
             }
             m_playerUi.Initialize();
+            m_updateCheck = CheckPublishedUpdateAsync();
+            m_updateCheckDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            InitializeExperimentalMediaControls();
 
             stage = "initialize d3d12";
             const auto [width, height] = QueryPixelSize();
@@ -282,6 +329,7 @@ public:
             m_startTime = std::chrono::steady_clock::now();
             m_lastPerfHeartbeat = m_startTime;
             LogSystemResources();
+            LogLifecycleSnapshot("startup_ready");
             StartProbeServer();
 
             m_lastFrame = std::chrono::steady_clock::now();
@@ -293,7 +341,31 @@ public:
             {
                 if (!m_visible)
                 {
-                    dispatcher.ProcessEvents(UI::CoreProcessEventsOption::ProcessOneAndAllPending);
+                    if (!m_backgroundTrimStarted)
+                    {
+                        m_backgroundTrimStarted = true;
+                        m_backgroundTrimPending = m_renderer.BeginBackgroundTrim();
+                        m_backgroundTrimDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                    }
+                    if (m_backgroundTrimPending)
+                    {
+                        dispatcher.ProcessEvents(UI::CoreProcessEventsOption::ProcessAllIfPresent);
+                        if (!m_visible && m_renderer.TryBackgroundTrim())
+                        {
+                            m_backgroundTrimmed = true;
+                            m_backgroundTrimPending = false;
+                            LogLifecycleSnapshot("background_graphics_trimmed");
+                        }
+                        if (std::chrono::steady_clock::now() >= m_backgroundTrimDeadline)
+                        {
+                            m_backgroundTrimPending = false;
+                            Platform::Logger::Warn("d3d12", "background trim skipped: GPU fence not ready");
+                        }
+                        if (!m_visible && m_backgroundTrimPending)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                    else
+                        dispatcher.ProcessEvents(UI::CoreProcessEventsOption::ProcessOneAndAllPending);
                     m_lastFrame = std::chrono::steady_clock::now();
                     continue;
                 }
@@ -301,6 +373,19 @@ public:
                 dispatcher.ProcessEvents(UI::CoreProcessEventsOption::ProcessAllIfPresent);
                 if (m_closed)
                     break;
+                if (!m_visible)
+                    continue;
+
+                if (m_backgroundTrimmed)
+                {
+                    SyncActiveSkinAtlas();
+                    m_emblemPicturesLoaded = false;
+                    m_restoreVideoFrame = true;
+                    m_backgroundTrimmed = false;
+                    LogLifecycleSnapshot("foreground_graphics_restored");
+                }
+                m_backgroundTrimStarted = false;
+                m_backgroundTrimPending = false;
 
                 if (m_pendingResize)
                 {
@@ -344,6 +429,188 @@ public:
     }
 
 private:
+    void PollUpdateCheck()
+    {
+        if (!m_updateCheck)
+            return;
+        const auto status = m_updateCheck.Status();
+        if (status == winrt::Windows::Foundation::AsyncStatus::Started)
+        {
+            if (std::chrono::steady_clock::now() >= m_updateCheckDeadline)
+            {
+                m_updateCheck.Cancel();
+                m_updateCheck = nullptr;
+                Platform::Logger::Info("update", "release check timed out");
+            }
+            return;
+        }
+        try
+        {
+            const auto tag = m_updateCheck.GetResults();
+            if (!tag.empty())
+            {
+                m_playerUi.SetAvailableUpdate(winrt::to_string(tag));
+                Platform::Logger::Info("update", "new release available: " + winrt::to_string(tag));
+            }
+            else
+                Platform::Logger::Info("update", "no newer release found");
+        }
+        catch (const winrt::hresult_error& error)
+        {
+            Platform::Logger::Info("update", "release check unavailable: " + winrt::to_string(error.message()));
+        }
+        m_updateCheck = nullptr;
+    }
+
+    void InitializeExperimentalMediaControls()
+    {
+        try
+        {
+            m_mediaControls = Media::SystemMediaTransportControls::GetForCurrentView();
+            m_mediaControls.IsPlayEnabled(true);
+            m_mediaControls.IsPauseEnabled(true);
+            m_mediaControls.IsEnabled(true);
+            m_mediaControls.PlaybackStatus(Media::MediaPlaybackStatus::Stopped);
+            const auto weak = get_weak();
+            m_mediaButtonPressed = m_mediaControls.ButtonPressed(winrt::auto_revoke,
+                [weak](const Media::SystemMediaTransportControls& sender,
+                    const Media::SystemMediaTransportControlsButtonPressedEventArgs& args) {
+                    if (const auto self = weak.get())
+                    {
+                        try
+                        {
+                            if (args.Button() == Media::SystemMediaTransportControlsButton::Play)
+                            {
+                                self->m_audio.Play();
+                                sender.PlaybackStatus(Media::MediaPlaybackStatus::Playing);
+                                Platform::Logger::Info("smtc", "event=play_queued experimental=1");
+                            }
+                            else if (args.Button() == Media::SystemMediaTransportControlsButton::Pause)
+                            {
+                                self->m_audio.Pause();
+                                sender.PlaybackStatus(Media::MediaPlaybackStatus::Paused);
+                                Platform::Logger::Info("smtc", "event=pause_queued experimental=1");
+                            }
+                        }
+                        catch (...)
+                        {
+                            Platform::Logger::Warn("smtc", "event=button_handler_failed experimental=1");
+                        }
+                    }
+                });
+            Platform::Logger::Info("smtc", "event=initialized controls=play,pause experimental=1");
+        }
+        catch (const winrt::hresult_error& error)
+        {
+            Platform::Logger::Warn("smtc",
+                "event=initialization_failed experimental=1 error=" + winrt::to_string(error.message()));
+        }
+    }
+
+    void UpdateExperimentalMediaControls()
+    {
+        if (!m_mediaControls)
+            return;
+        const auto state = m_audio.Snapshot().state;
+        if (m_mediaStateKnown && state == m_mediaLastState)
+            return;
+        try
+        {
+            const auto status = state == Audio::PlaybackState::Playing ? Media::MediaPlaybackStatus::Playing :
+                state == Audio::PlaybackState::Paused ? Media::MediaPlaybackStatus::Paused :
+                Media::MediaPlaybackStatus::Stopped;
+            m_mediaControls.PlaybackStatus(status);
+            m_mediaLastState = state;
+            m_mediaStateKnown = true;
+            Platform::Logger::Info("smtc",
+                std::string("event=playback_status state=") + PlaybackStateName(state) + " experimental=1");
+        }
+        catch (const winrt::hresult_error& error)
+        {
+            Platform::Logger::Warn("smtc",
+                "event=status_update_failed experimental=1 error=" + winrt::to_string(error.message()));
+        }
+    }
+
+    static const char* PlaybackStateName(Audio::PlaybackState state) noexcept
+    {
+        switch (state)
+        {
+        case Audio::PlaybackState::Stopped: return "stopped";
+        case Audio::PlaybackState::Playing: return "playing";
+        case Audio::PlaybackState::Paused: return "paused";
+        case Audio::PlaybackState::Error: return "error";
+        }
+        return "unknown";
+    }
+
+    void LogLifecycleSnapshot(const char* event) const noexcept
+    {
+        try
+        {
+            const auto used = System::MemoryManager::AppMemoryUsage();
+            const auto limit = System::MemoryManager::AppMemoryUsageLimit();
+            const auto snap = m_audio.Snapshot();
+            Platform::Logger::Info("lifecycle",
+                std::string("event=") + event +
+                " memory_bytes=" + std::to_string(used) +
+                " limit_bytes=" + std::to_string(limit) +
+                " playback_snapshot=" + PlaybackStateName(snap.state) +
+                " has_video=" + (snap.hasVideo ? "1" : "0"));
+        }
+        catch (...)
+        {
+            try { Platform::Logger::Warn("lifecycle", std::string("event=") + event + " snapshot_unavailable=1"); }
+            catch (...) {}
+        }
+    }
+
+    void RegisterLifecycleDiagnostics()
+    {
+        try
+        {
+            m_enteredBackground = Core::CoreApplication::EnteredBackground(winrt::auto_revoke,
+                [this](auto&&, auto&&) { LogLifecycleSnapshot("entered_background"); });
+            m_leavingBackground = Core::CoreApplication::LeavingBackground(winrt::auto_revoke,
+                [this](auto&&, auto&&) { LogLifecycleSnapshot("leaving_background"); });
+            m_memoryLimitChanging = System::MemoryManager::AppMemoryUsageLimitChanging(winrt::auto_revoke,
+                [](auto&&, const System::AppMemoryUsageLimitChangingEventArgs& args) {
+                    try
+                    {
+                        Platform::Logger::Info("lifecycle",
+                            "event=memory_limit_changing memory_bytes=" +
+                            std::to_string(System::MemoryManager::AppMemoryUsage()) +
+                            " old_limit_bytes=" + std::to_string(args.OldLimit()) +
+                            " new_limit_bytes=" + std::to_string(args.NewLimit()));
+                    }
+                    catch (...) {}
+                });
+            m_memoryUsageIncreased = System::MemoryManager::AppMemoryUsageIncreased(winrt::auto_revoke,
+                [](auto&&, auto&&) {
+                    try
+                    {
+                        Platform::Logger::Info("lifecycle",
+                            "event=memory_usage_increased memory_bytes=" +
+                            std::to_string(System::MemoryManager::AppMemoryUsage()) +
+                            " limit_bytes=" + std::to_string(System::MemoryManager::AppMemoryUsageLimit()));
+                    }
+                    catch (...) {}
+                });
+            Platform::Logger::Info("lifecycle",
+                std::string("event=diagnostics_registered debugger_attached=") +
+                (IsDebuggerPresent() ? "1" : "0") + " xbox_app_type=not_detected");
+        }
+        catch (const winrt::hresult_error& error)
+        {
+            Platform::Logger::Warn("lifecycle",
+                "event=diagnostics_registration_failed error=" + winrt::to_string(error.message()));
+        }
+        catch (...)
+        {
+            Platform::Logger::Warn("lifecycle", "event=diagnostics_registration_failed");
+        }
+    }
+
     static std::string QueryDeviceFamily()
     {
         try
@@ -527,6 +794,26 @@ private:
         }
     }
 
+    // The pictures of the About screen and the Emblem visualizer are in memory only while shown.
+    void SyncEmblemPictures()
+    {
+        const bool wanted = m_playerUi.EmblemShown();
+        if (wanted == m_emblemPicturesLoaded)
+            return;
+        m_emblemPicturesLoaded = wanted;
+        m_renderer.ClearPictures();
+        if (!wanted)
+        {
+            XAmp::UI::SetEmblemPictures(0, 0);
+            return;
+        }
+        const auto dir = std::filesystem::path(
+            ApplicationModel::Package::Current().InstalledLocation().Path().c_str()) / "Assets" / "about";
+        const auto backdrop = m_renderer.LoadPicture(0, dir / "backdrop.jpg");
+        const auto sprites = m_renderer.LoadPicture(1, dir / "sprites.png");
+        XAmp::UI::SetEmblemPictures(backdrop, sprites);
+    }
+
     void ApplyActiveTheme()
     {
         const auto& theme = m_playerUi.ActiveTheme();
@@ -564,6 +851,7 @@ private:
         m_renderer.Initialize(m_window, width, height);
         ApplyActiveTheme();
         SyncActiveSkinAtlas();
+        m_emblemPicturesLoaded = false;
     }
 
     void UpdatePointer(const UI::PointerEventArgs& args)
@@ -1027,6 +1315,8 @@ private:
 
     HRESULT RenderOneFrame()
     {
+        PollUpdateCheck();
+        UpdateExperimentalMediaControls();
         const auto now = std::chrono::steady_clock::now();
         const double rawDeltaMs = std::chrono::duration<double, std::milli>(now - m_lastFrame).count();
         const float deltaSec = std::clamp(
@@ -1082,6 +1372,8 @@ private:
         if (m_playerUi.ConsumeThemeChanged())
             ApplyActiveTheme();
 
+        SyncEmblemPictures();
+
         m_renderer.BeginFrame(deltaSec);
 
         // Zero-copy swap of any newly decoded RGBA video frame into the D3D12 streaming texture
@@ -1093,8 +1385,9 @@ private:
             const auto tSwap1 = std::chrono::steady_clock::now();
             perfSample.videoSwapMs = std::chrono::duration<double, std::milli>(tSwap1 - tSwap0).count();
 
-            if (gotVideoFrame)
+            if (gotVideoFrame || m_restoreVideoFrame)
             {
+                m_restoreVideoFrame = false;
                 m_lastVideoSeq = m_videoFrame.seq;
                 if (m_videoFrame.width > 0 && m_videoFrame.height > 0 && !m_videoFrame.rgba.empty())
                 {
@@ -1238,6 +1531,17 @@ private:
 
     void ShutdownRuntime()
     {
+        if (m_updateCheck)
+        {
+            m_updateCheck.Cancel();
+            m_updateCheck = nullptr;
+        }
+        m_mediaButtonPressed.revoke();
+        m_mediaControls = nullptr;
+        m_enteredBackground.revoke();
+        m_leavingBackground.revoke();
+        m_memoryLimitChanging.revoke();
+        m_memoryUsageIncreased.revoke();
         ReleaseDisplayKeepAwake();
         m_probeServer.Stop();
         m_playerUi.FlushPersistenceSync();
@@ -1256,6 +1560,7 @@ private:
     void OnSuspending(const winrt::Windows::Foundation::IInspectable&, const ApplicationModel::SuspendingEventArgs& args)
     {
         const auto deferral = args.SuspendingOperation().GetDeferral();
+        LogLifecycleSnapshot("suspending");
         ++m_suspendCount;
         m_gamepad.ClearHeld();
         m_heldKeys.clear();
@@ -1270,6 +1575,7 @@ private:
 
     void OnResuming(const winrt::Windows::Foundation::IInspectable&, const winrt::Windows::Foundation::IInspectable&)
     {
+        LogLifecycleSnapshot("resuming");
         ++m_resumeCount;
         m_gamepad.ClearHeld();
         m_heldKeys.clear();
@@ -1280,6 +1586,16 @@ private:
     }
 
     UI::CoreWindow m_window{ nullptr };
+    winrt::Windows::Foundation::IAsyncOperation<winrt::hstring> m_updateCheck{ nullptr };
+    std::chrono::steady_clock::time_point m_updateCheckDeadline{};
+    Media::SystemMediaTransportControls m_mediaControls{ nullptr };
+    Media::SystemMediaTransportControls::ButtonPressed_revoker m_mediaButtonPressed;
+    Audio::PlaybackState m_mediaLastState = Audio::PlaybackState::Stopped;
+    bool m_mediaStateKnown = false;
+    Core::CoreApplication::EnteredBackground_revoker m_enteredBackground;
+    Core::CoreApplication::LeavingBackground_revoker m_leavingBackground;
+    System::MemoryManager::AppMemoryUsageLimitChanging_revoker m_memoryLimitChanging;
+    System::MemoryManager::AppMemoryUsageIncreased_revoker m_memoryUsageIncreased;
     Display::DisplayInformation m_display{ nullptr };
     Display::DisplayInformation::DpiChanged_revoker m_dpiChanged;
     winrt::Windows::System::Display::DisplayRequest m_displayRequest{ nullptr };
@@ -1293,11 +1609,17 @@ private:
     mutable std::mutex m_videoFrameMutex;
     Audio::VideoFrameSnapshot m_videoFrame{};
     std::uint64_t m_lastVideoSeq = 0;
+    bool m_restoreVideoFrame = false;
+    bool m_backgroundTrimStarted = false;
+    bool m_backgroundTrimPending = false;
+    bool m_backgroundTrimmed = false;
+    std::chrono::steady_clock::time_point m_backgroundTrimDeadline{};
     XAmp::UI::PlayerUi m_playerUi{ m_audio };
     XAmp::UI::KeyActions m_pendingKeys{};
     float m_backRequestAge = -1.0f; // Seconds since an unresolved BackRequested, negative when none
     float m_sincePadB = 1.0f;
     std::mutex m_probeKeyMutex;
+    bool m_emblemPicturesLoaded = false;
     std::deque<int> m_probeKeys; // Virtual keys queued by the probe, one per frame
     std::vector<unsigned char> m_fontBytes;
     std::vector<unsigned char> m_boldFontBytes;

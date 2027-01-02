@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 
 namespace XAmp::Platform
@@ -32,6 +33,9 @@ public:
     void BeginFrame(float deltaSeconds);
     HRESULT EndFrame();
     void WaitForGpu();
+    // Called only on the render thread while no new frames are submitted.
+    bool BeginBackgroundTrim();
+    bool TryBackgroundTrim();
 
     void InvalidateImGuiDeviceObjects();
     bool CreateImGuiDeviceObjects();
@@ -56,6 +60,12 @@ public:
         std::uint32_t height);
     void ClearSkinAtlas();
     [[nodiscard]] std::uintptr_t SkinAtlasTextureId() const noexcept { return m_skinTextureId; }
+
+    // A picture file as a texture (SRV slots 4 and up); 0 if it cannot be read.
+    // Loading over a picture needs ClearPictures first.
+    static constexpr std::uint32_t kPictureCount = 2;
+    [[nodiscard]] std::uintptr_t LoadPicture(std::uint32_t index, const std::filesystem::path& path);
+    void ClearPictures();
 
     // Draws the GPU visual with this id and gives its texture (SRV slot 3), or 0 if there is none.
     [[nodiscard]] std::uintptr_t ShowVisual(std::string_view id, int width, int height, const Core::Dsp::Analyzer& sound, float deltaSeconds)
@@ -93,6 +103,14 @@ private:
         std::uint64_t fenceValue = 0;
     };
 
+    struct Picture
+    {
+        Microsoft::WRL::ComPtr<ID3D12Resource> texture;
+        Microsoft::WRL::ComPtr<ID3D12Resource> upload;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+        bool pendingCopy = false;
+    };
+
     void CreateDeviceResources();
     void CreateWindowResources(const winrt::Windows::UI::Core::CoreWindow& window);
     void CreateRenderTargets();
@@ -124,10 +142,12 @@ private:
     D3D12_RESOURCE_STATES m_skinTexState = D3D12_RESOURCE_STATE_COMMON;
     bool m_hasPendingSkinCopy = false;
     std::uintptr_t m_skinTextureId = 0;
+    std::array<Picture, kPictureCount> m_pictures{};
     VisualHost m_visuals;
     std::array<FrameResources, kFrameCount> m_frames{};
     HANDLE m_fenceEvent = nullptr;
     std::uint64_t m_nextFenceValue = 1;
+    std::uint64_t m_backgroundTrimFence = 0;
     std::uint32_t m_rtvIncrement = 0;
     std::uint32_t m_width = 1;
     std::uint32_t m_height = 1;

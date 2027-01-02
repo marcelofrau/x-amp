@@ -3,17 +3,23 @@
 #include "Core/Dsp/Analyzer.h"
 #include "Core/Dsp/Equalizer.h"
 #include "Core/Formats.h"
+#include "Core/FirstRunAutoplay.h"
 #include "Core/GamepadLogic.h"
 #include "Core/LogRotation.h"
 #include "Core/PerfMetrics.h"
 #include "Core/Playlist.h"
 #include "Core/ProbeHelpers.h"
+#include "Core/ReleaseVersion.h"
 #include "Core/Subtitles.h"
 #include "Core/Synth/DemoSynth.h"
 #include "Core/Version.h"
 #include "Core/WinampSkin.h"
+#include "Platform/Win32FileSystem.h"
+
+#include <Windows.h>
 
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -40,12 +46,24 @@ void Check(bool condition, const char* name)
 
 void TestVersion()
 {
+    using XAmp::Core::ParseReleaseVersion;
     Check(
         XAmp::Core::kVersionMajor == 0 &&
         XAmp::Core::kVersionMinor == 2 &&
         XAmp::Core::kVersionPatch == 7 &&
         XAmp::Core::kVersionBuild >= 0,
         "version constants");
+    const auto current = ParseReleaseVersion("0.2.7.35");
+    const auto newer = ParseReleaseVersion("v0.2.7.36-beta");
+    const auto older = ParseReleaseVersion("v0.2.7.9-beta");
+    Check(current && newer && older && *newer > *current && *older < *current,
+        "release versions compare numerically including beta tags");
+    Check(ParseReleaseVersion("v0.2.7.35-beta") == current,
+        "release suffix does not make the same package version newer");
+    Check(!ParseReleaseVersion("v0.2.7") && !ParseReleaseVersion("v0.2.7.36-") &&
+        !ParseReleaseVersion("v0.2.7.36-beta/unsafe") && !ParseReleaseVersion("v0.2.7.65536") &&
+        !ParseReleaseVersion("v0.2.7.36.1"),
+        "invalid and out-of-range release tags are ignored");
 }
 
 void TestFormatsRegistry()
@@ -67,6 +85,13 @@ void TestFormatsRegistry()
 void TestConfigRoundTripAndReset()
 {
     using namespace XAmp::Core;
+    Check(Settings{}.visMode == 17 && ParseSettings("").visMode == 17 &&
+          ParseSettings("volume=70\n").visMode == 17,
+        "default visualizer is Isometric EQ even when a config has no visualizer");
+    Settings selection;
+    selection.visMode = 9;
+    Check(ParseSettings(SerializeSettings(selection)).visMode == 9,
+        "selected visualizer is preserved across sessions");
     Settings s;
     s.themeIdx = 3;
     s.visMode = 35;
@@ -143,6 +168,22 @@ void TestConfigRoundTripAndReset()
 void TestPlaylistAndM3u8()
 {
     using namespace XAmp::Core;
+    FirstRunAutoplay autoplay;
+    Check(!autoplay.Advance(3.0f), "welcome autoplay is inactive unless explicitly started");
+    autoplay.Start();
+    Check(!autoplay.Advance(1.0f) && !autoplay.Advance(0.9f) && autoplay.Advance(0.11f) &&
+          !autoplay.Advance(3.0f), "welcome autoplay fires once after two seconds");
+    autoplay.Start();
+    autoplay.Cancel();
+    Check(!autoplay.Advance(3.0f), "welcome autoplay can be cancelled by user playback controls");
+    Playlist firstRun;
+    firstRun.AddFile("welcome.mp3");
+    firstRun.currentIdx = 0;
+    Check(Settings{}.repeat == 0 && ParseSettings("").repeat == 0 &&
+          firstRun.repeat == RepeatMode::Off && !firstRun.NextIndex(true).has_value(),
+        "first run defaults to repeat Off and stops after the welcome track");
+    Check(ParseSettings("repeat=1\n").repeat == 1 && ParseSettings("repeat=2\n").repeat == 2,
+        "saved repeat All and One preferences are preserved");
     Playlist pl;
     Check(pl.LoadDemoTracks() == 12, "playlist seeds 12 built-in demos");
     Check(pl.AddFile("E:\\Music\\Rock\\song1.flac") && !pl.AddFile("e:\\music\\rock\\SONG1.FLAC"),
@@ -199,6 +240,63 @@ void TestPlaylistAndM3u8()
 void TestBrowserModel()
 {
     using namespace XAmp::Core;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() /
+        ("xamp-browser-test-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
+    const fs::path music = root / "Music";
+    const fs::path hidden = root / "Hidden";
+    const fs::path systemFile = root / "system.mp3";
+    const fs::path hiddenFile = root / "hidden.mp3";
+    const fs::path nestedFile = music / "song.mp3";
+    const fs::path systemSub = root / "movie.srt";
+    const bool created = fs::create_directory(root) && fs::create_directory(music) && fs::create_directory(hidden);
+    if (created)
+    {
+        std::ofstream(systemFile).put('x');
+        std::ofstream(hiddenFile).put('x');
+        std::ofstream(nestedFile).put('x');
+        std::ofstream(systemSub).put('x');
+        const bool attributesSet =
+            SetFileAttributesW(music.c_str(), FILE_ATTRIBUTE_SYSTEM) &&
+            SetFileAttributesW(hidden.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) &&
+            SetFileAttributesW(systemFile.c_str(), FILE_ATTRIBUTE_SYSTEM) &&
+            SetFileAttributesW(hiddenFile.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) &&
+            SetFileAttributesW(systemSub.c_str(), FILE_ATTRIBUTE_SYSTEM);
+        Check(attributesSet, "browser test fixture sets Windows attributes");
+        if (attributesSet)
+        {
+            const auto path = XAmp::Platform::Win32FileSystem::WideToUtf8(root.wstring());
+            const auto entries = XAmp::Platform::Win32FileSystem::ListDirectory(path);
+            const auto contains = [&](std::string_view name) {
+                return std::any_of(entries.begin(), entries.end(), [name](const BrowserEntry& entry) {
+                    return entry.name == name;
+                });
+            };
+            const auto scan = XAmp::Platform::Win32FileSystem::ScanDirectoryForAudio(path, true);
+            Check(contains("Music") && contains("system.mp3") && !contains("Hidden") && !contains("hidden.mp3"),
+                "browser shows System items but hides Hidden items");
+            Check(XAmp::Platform::Win32FileSystem::HasSubdirectories(path) && scan.files.size() == 2,
+                "recursive scan includes visible System folders and media");
+            const auto subtitles = XAmp::Platform::Win32FileSystem::ListSubtitleFilesInFolder(path + "\\movie.mp4");
+            const auto mp3s = XAmp::Platform::Win32FileSystem::ListFilesWithExtension(path, ".mp3");
+            Check(subtitles.size() == 1 && mp3s.size() == 1,
+                "System subtitle and extension discovery ignores only Hidden items");
+        }
+        SetFileAttributesW(music.c_str(), FILE_ATTRIBUTE_NORMAL);
+        SetFileAttributesW(hidden.c_str(), FILE_ATTRIBUTE_NORMAL);
+        SetFileAttributesW(systemFile.c_str(), FILE_ATTRIBUTE_NORMAL);
+        SetFileAttributesW(hiddenFile.c_str(), FILE_ATTRIBUTE_NORMAL);
+        SetFileAttributesW(systemSub.c_str(), FILE_ATTRIBUTE_NORMAL);
+        fs::remove(systemFile);
+        fs::remove(hiddenFile);
+        fs::remove(nestedFile);
+        fs::remove(systemSub);
+        fs::remove(music);
+        fs::remove(hidden);
+        fs::remove(root);
+    }
+    else
+        Check(false, "browser test fixture created");
     Check(IsWindowsDriveRoot("E:\\") && IsWindowsDriveRoot("C:") && !IsWindowsDriveRoot("E:\\Music"),
         "drive root detection");
     Check(ParentDirectoryPath("E:\\Music\\Album") == "E:\\Music" &&
@@ -453,6 +551,8 @@ void TestWinampSkins()
 
     std::size_t loadedCount = 0;
     std::size_t magentaSprites = 0;
+    std::size_t eqSheets = 0;
+    std::size_t eqSpritesReady = 0;
     for (const auto& fullPath : wszFiles)
     {
         const std::string fileName = fullPath.filename().string();
@@ -473,6 +573,21 @@ void TestWinampSkins()
         const bool ok = !bytes.empty() && LoadWinampSkinFromBytes(bytes, FormatSkinDisplayName(fileName), skin, &err, 3);
         if (ok)
         {
+            if (skin.HasSheet(SkinSheet::EqMain) && skin.Sheet(SkinSheet::EqMain).width >= 275 &&
+                skin.Sheet(SkinSheet::EqMain).height >= 293)
+            {
+                ++eqSheets;
+                bool ready = skin.FindSprite(SkinSheet::EqMain, 0, 0, 275, 116) &&
+                    skin.FindSprite(SkinSheet::EqMain, 0, 134, 275, 14) &&
+                    skin.FindSprite(SkinSheet::EqMain, 0, 164, 11, 11) &&
+                    skin.FindSprite(SkinSheet::EqMain, 69, 119, 26, 12) &&
+                    skin.FindSprite(SkinSheet::EqMain, 224, 164, 44, 12);
+                for (int i = 0; i < 28; ++i)
+                    ready = ready && skin.FindSprite(SkinSheet::EqMain, 13 + (i % 14) * 15,
+                        164 + (i / 14) * 65, 14, 63);
+                if (ready)
+                    ++eqSpritesReady;
+            }
             // Everything linear filtering can reach: the sprite plus one atlas texel on each side.
             for (const auto& s : skin.sprites)
             {
@@ -501,6 +616,7 @@ void TestWinampSkins()
         else
             std::cerr << "  Skin failed: " << fileName << " (" << err << ")\n";
     }
+    Check(eqSheets > 0 && eqSheets == eqSpritesReady, "Winamp equalizer sprites are available for complete skins");
     Check(loadedCount == wszFiles.size(), "every bundled WACUP .wsz skin decodes cleanly into a valid atlas");
     Check(magentaSprites == 0, "no magenta guide pixels reachable from any skin sprite");
 #endif

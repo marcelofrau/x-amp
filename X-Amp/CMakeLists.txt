@@ -58,6 +58,7 @@ add_executable(X-Amp WIN32
     Core/Dsp/Equalizer.h
     Core/Formats.cpp
     Core/Formats.h
+    Core/FirstRunAutoplay.h
     Core/GamepadLogic.cpp
     Core/GamepadLogic.h
     Core/LogRotation.h
@@ -66,6 +67,7 @@ add_executable(X-Amp WIN32
     Core/Playlist.cpp
     Core/Playlist.h
     Core/ProbeHelpers.h
+    Core/ReleaseVersion.h
     Core/Subtitles.cpp
     Core/Subtitles.h
     Core/Synth/DemoSynth.cpp
@@ -87,11 +89,14 @@ add_executable(X-Amp WIN32
     Platform/Win32FileSystem.h
     Platform/XFilesImport.cpp
     Platform/XFilesImport.h
+    UI/EmblemScene.cpp
+    UI/EmblemScene.h
     UI/GamepadGlyphs.cpp
     UI/GamepadGlyphs.h
     UI/M0DebugOverlay.cpp
     UI/M0DebugOverlay.h
     UI/PlayerUi.cpp
+    UI/PlayerUi.About.cpp
     UI/PlayerUi.VisualizerPicker.cpp
     UI/PlayerUi.WinampSkin.cpp
     UI/PlayerUi.XFilesImport.cpp
@@ -131,6 +136,9 @@ set(font_assets
 file(GLOB pulsr_assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "Assets/pulsr/*")
 file(GLOB skin_assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "Assets/skins/*.wsz")
 
+# Pictures of the About screen and the Emblem visualizer (scripts/make-about-art.py).
+set(about_assets "Assets/about/backdrop.jpg" "Assets/about/sprites.png")
+
 set(ffmpeg_dlls
     "${XAMP_FFMPEG_X64}/avcodec-62.dll"
     "${XAMP_FFMPEG_X64}/avformat-62.dll"
@@ -139,7 +147,12 @@ set(ffmpeg_dlls
     "${XAMP_FFMPEG_X64}/swscale-9.dll"
 )
 
-target_sources(X-Amp PRIVATE ${visual_assets} ${font_assets} ${skin_assets} ${pulsr_assets} ${ffmpeg_dlls})
+set(welcome_audio "Assets/winamp-it-really-whips-the-llamas-ass.mp3")
+target_sources(X-Amp PRIVATE ${visual_assets} ${font_assets} ${skin_assets} ${pulsr_assets} ${about_assets} ${welcome_audio} ${ffmpeg_dlls})
+set_source_files_properties(${welcome_audio} PROPERTIES
+    VS_DEPLOYMENT_CONTENT 1
+    VS_DEPLOYMENT_LOCATION "Assets"
+)
 set_source_files_properties(${visual_assets} PROPERTIES
     VS_DEPLOYMENT_CONTENT 1
     VS_DEPLOYMENT_LOCATION "Assets"
@@ -155,6 +168,10 @@ set_source_files_properties(${skin_assets} PROPERTIES
 set_source_files_properties(${pulsr_assets} PROPERTIES
     VS_DEPLOYMENT_CONTENT 1
     VS_DEPLOYMENT_LOCATION "Assets/pulsr"
+)
+set_source_files_properties(${about_assets} PROPERTIES
+    VS_DEPLOYMENT_CONTENT 1
+    VS_DEPLOYMENT_LOCATION "Assets/about"
 )
 foreach(dll IN LISTS ffmpeg_dlls)
     get_filename_component(dll_name "${dll}" NAME)

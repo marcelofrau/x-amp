@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+  <rect width="160" height="160" fill="#101820"/>
+  <!-- Equalizer bars following the two diagonals of an X. -->
+  <path fill="#C5FF53" d="M25 35h18v30H25z M48 49h18v32H48z M71 62h18v36H71z M94 79h18v32H94z M117 95h18v30h-18z"/>
+  <path fill="#79D928" d="M117 35h18v30h-18z M94 49h18v24H94z M48 87h18v24H48z M25 95h18v30H25z"/>
+</svg>

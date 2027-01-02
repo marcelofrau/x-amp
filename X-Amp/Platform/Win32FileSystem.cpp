@@ -54,7 +54,7 @@ void ScanRecursiveImpl(
         const std::wstring_view nameW(data.cFileName);
         if (nameW == L"." || nameW == L"..")
             continue;
-        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0)
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0)
             continue;
 
         const bool isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -200,7 +200,7 @@ bool Win32FileSystem::HasSubdirectories(std::string_view utf8Path)
         const std::wstring_view nameW(data.cFileName);
         if (nameW == L"." || nameW == L"..")
             continue;
-        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0)
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0)
             continue;
         if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
         {
@@ -298,7 +298,7 @@ std::vector<Core::BrowserEntry> Win32FileSystem::ListDirectory(
         const std::wstring_view nameW(data.cFileName);
         if (nameW == L"." || nameW == L"..")
             continue;
-        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0)
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0)
             continue;
 
         const bool isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -372,7 +372,7 @@ std::vector<std::string> Win32FileSystem::ListFilesWithExtension(
     {
         if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
             continue;
-        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0)
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0)
             continue;
         const std::string name = WideToUtf8(data.cFileName);
         if (name.size() <= lowerExt.size())
@@ -429,7 +429,7 @@ std::vector<std::string> Win32FileSystem::ListSubtitleFilesInFolder(std::string_
     std::vector<std::string> others;
     do
     {
-        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0)
+        if ((data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN)) != 0)
             continue;
         const std::string name = WideToUtf8(data.cFileName);
         if (name.empty() || !Core::IsSubtitleFile(name))
