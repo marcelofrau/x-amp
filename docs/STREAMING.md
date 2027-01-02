@@ -9,7 +9,7 @@
 | Direct HTTP/HTTPS audio URLs | FFmpeg `http`/`https` protocol + Playlist entry; custom AVIO via WinRT `HttpClient`/streams if FFmpeg network disabled | Capabilities (`internetClient`), TLS access, redirect handling, seek/buffering over network, certificate errors visible. Must prove custom AVIO or FFmpeg network under AppContainer on Xbox. M4 spike required. |
 | HLS / DASH adaptive streams | FFmpeg hls/dash demuxers or dedicated protocol handler | Unsupported live streams/time shift; duration unknown; seek semantics; buffer/underrun UX. High effort; proof required. |
 | DLNA/UPnP media servers | Discovery via SSDP (UDP multicast) + SOAP/HTTP control | Xbox UWP network loopback/multicast constraints, device discovery permissions, network isolation; sibling x-files may have experiments but not assume. Need M4 spike and security review. |
-| SMB/NFS shares | Credentials management, network file access | Complex auth/security; likely out of scope unless strong need. |
+| SMB/NFS shares | Credentials management, network file access | SMB is now planned in [plans/NETWORK-FILES.md](plans/NETWORK-FILES.md); NFS is optional there. |
 | Spotify/Deezer/etc. | Official APIs/playback SDKs, DRM/authentication | Platform SDK availability in UWP C++ is doubtful; DRM cannot be handled by FFmpeg. Treat as separate integration, not a decoder feature. No scraping. |
 | Podcast/radio directories | HTTP streams + metadata parsing | Depends on stable HTTP/HLS support; not prioritized. |
 | Online album art/metadata | HTTP fetch + local cache | Requires art UI and privacy/network policy; separate feature. |

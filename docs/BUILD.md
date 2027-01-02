@@ -10,11 +10,34 @@ pwsh ./scripts/open-vs.ps1 -NoOpen     # Generate the solution only
 pwsh ./scripts/build.ps1               # Build Debug x64 and run the existing tests
 pwsh ./scripts/build.ps1 -Configuration Release
 pwsh ./scripts/package.ps1             # Build and sign the Release x64 MSIX
+pwsh ./scripts/run.ps1                 # Build, register and launch Debug locally
 ```
 
 Open `build/app-x64/X-Amp.sln` in Visual Studio 2022. CMake generates this solution with machine-specific paths; the legacy C# solution in `legacy-csharp-scaffold/` is separate. The tests build independently under `build/tests-x64/`. When using only the Visual Studio IDE, select the **X-Amp** startup project and **Debug | x64**.
 
 `package.ps1` uses or creates a local code-signing certificate whose subject matches the manifest publisher. It puts the MSIX, public certificate and dependencies under `AppPackages/<configuration>/`, and creates the distributable ZIP under `AppPackages/`. Package version currently comes from `X-Amp/Package.appxmanifest`. See [Xbox deployment](DEPLOY-XBOX.md) for installing the result.
+
+`run.ps1` builds the app and tests, stages the build's development layout, registers it with Windows and launches it. Windows Developer Mode must be enabled; no signing certificate is needed. Use `-SkipBuild` to reuse an existing build or `-Configuration Release` for Release. Close X-Amp before running the script.
+
+The development layout lives under `%LOCALAPPDATA%\X-Amp-Dev\layout`, rather than the repository, so Windows can register it even when the repository is reached through a symbolic link.
+
+If a regular MSIX installation is present, the script asks before removing it for the current user. It backs up and restores the files in LocalState, but Windows-managed settings and credentials may be lost. If registration fails after removal, the backup path printed by the script remains available. `package.ps1` remains the separate signed-package workflow.
+
+After an interrupted migration, while X-Amp is not installed, pass the printed `LocalState` backup directory to restore it during registration:
+
+```powershell
+pwsh ./scripts/run.ps1 -SkipBuild -RestoreLocalState "C:\path\to\backup\LocalState"
+```
+
+To try the first-run experience again, close X-Amp and run:
+
+```powershell
+pwsh ./scripts/run.ps1 -Reset
+# Or reuse an existing package:
+pwsh ./scripts/run.ps1 -SkipBuild -Reset
+```
+
+`-Reset` moves `config.ini`, `playlist.m3u8`, and the local welcome MP3 into a timestamped backup under `%LOCALAPPDATA%\X-Amp-Backups` before launch. The app creates fresh settings and a new welcome playlist; restore those files from the printed backup path while the app is closed to recover the previous state. Other app data, including skins, imported files, X-Files connections and credentials, is left intact, so this is not a full factory reset.
 
 ## Planned toolchain additions
 

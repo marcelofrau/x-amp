@@ -20,7 +20,9 @@ For people working on X-Amp. To install and use it, see the [main README](../REA
 | [ROADMAP.md](ROADMAP.md) | Phase/version sequence and working rhythm |
 | [BUILD.md](BUILD.md) | Target toolchain, scripts, tests, CI |
 | [DEPLOY-XBOX.md](DEPLOY-XBOX.md) | Xbox Developer Mode packaging/install/troubleshooting |
+| [BACKGROUND-AUDIO.md](BACKGROUND-AUDIO.md) | Xbox Dev Mode background audio research, risks, references and implementation checklist |
 | [STREAMING.md](STREAMING.md) | Deferred M4 network/streaming feasibility |
+| [plans/NETWORK-FILES.md](plans/NETWORK-FILES.md) | Planned network files (SMB, SFTP, FTP/FTPS, WebDAV) and cloud storage: tasks, libraries, risks |
 | [plans/](plans/) | M0/M1/M2/M3/M4 detailed tasks, live board, templates |
 
 ## Milestone Summary

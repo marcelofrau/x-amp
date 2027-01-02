@@ -119,13 +119,10 @@ Contrast gate: check token pair primary text/bg and focus/bg >=4.5:1 body and >=
 ### Preferences screen detail
 Two-column? At 1080 modal 1100×760: single vertical list ~14 rows fits with scroll; rows height 52 units reference? 15*44=660 + header/footer 90=750 tight; make 1080×800 or 16 visible rows with scrolling; use scroll. Each row: label left, value control right (cycle arrows `‹ value ›` drawn, toggles `ON/OFF`, numeric `value` with −/+), selected row highlight; actions at bottom as rows or footer hints: X Save, Y Reset, A Change, B Close, About/Help buttons rows. Config path + version at bottom in secondary text (may wrap). All settings listed [GAMEPAD.md §3.7]. Theme changes live preview behind modal (immediate).
 
-### About content
-- "X-AMP v2 — Gamepad-first Winamp-style media player for Xbox & Windows"
-- "Original X-Amp idea / UI inspiration: Winamp 2.x & AdTracker II"
-- "Feature parity reference: tui-amp"
-- "License: GNU GPL-3.0"
-- "Built with C++20, UWP, Direct3D 12, ImGui (MIT), FFmpeg (see notices), XAudio2, Lato (SIL OFL)"
-- "No affiliation with Nullsoft/Winamp or AdTracker; trademarks belong to owners." (Legal-safe phrasing; exact text can be polished, keeping attribution.)
+### About screen
+Full screen, opened from **Menu > About X-Amp** (`X-Amp/UI/PlayerUi.About.cpp`). It keeps the social preview's colours under every theme: swaying backdrop, pulsing emblem, live spectrum, and spiked balls that reach out with the music. Version and author are under the wordmark; the credits roll on the right (D-pad scrolls, A plays or pauses, B goes back).
+
+The same scene without the text is the **Emblem** visualizer (`X-Amp/UI/EmblemScene.cpp`). The pictures in `X-Amp/Assets/about` are made from `docs/assets` by `python scripts/make-about-art.py`, and are in GPU memory only while one of the two is shown.
 
 ### Help content
 Sections: Global, Deck, Visualizer, EQ, Playlist, Browser, Preferences, Actions, Prompts; controller glyph names; files/menu path; no keyboard dependence; B close. May scroll with D-pad/RS. No giant tutorial walls needed.
